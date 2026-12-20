@@ -12,6 +12,10 @@ public static class NativeMethods
         IntPtr hWnd, IntPtr hWndInsertAfter,
         int X, int Y, int cx, int cy, uint uFlags);
 
+    [DllImport("user32.dll")]
+    public static extern bool RedrawWindow(
+        IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool MoveWindow(
         IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
@@ -24,6 +28,9 @@ public static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr hWnd);
@@ -84,6 +91,12 @@ public static class NativeMethods
     public const uint SWP_HIDEWINDOW = 0x0080;
     public const uint SWP_NOSIZE     = 0x0001;
     public const uint SWP_NOMOVE     = 0x0002;
+    public const uint SWP_NOCOPYBITS = 0x0100; // 移動時に旧クライアント内容をコピーしない（二重表示防止）
+
+    // RedrawWindow フラグ
+    public const uint RDW_INVALIDATE  = 0x0001;
+    public const uint RDW_ALLCHILDREN = 0x0080;
+    public const uint RDW_FRAME       = 0x0400;
 
     // Z-order 定数
     public static readonly IntPtr HWND_TOPMOST   = new(-1);

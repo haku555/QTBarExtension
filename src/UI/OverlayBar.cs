@@ -542,8 +542,12 @@ public class OverlayBar : Window
 
         if (_tabs.Count == 0)
         {
-            _tabs.Add(new TabData(currentUrl));
-            _activeIndex = 0;
+            // 前回終了時のタブ状態があれば復元し、なければ現在のフォルダ1つで開始
+            if (!TryRestoreSession(currentUrl))
+            {
+                _tabs.Add(new TabData(currentUrl));
+                _activeIndex = 0;
+            }
             RebuildTabStrip();
             return;
         }
@@ -555,6 +559,79 @@ public class OverlayBar : Window
             _saveSettings();
             RebuildTabStrip();
         }
+    }
+
+    // ── タブ状態の保存・復元 ──────────────────────────────────────
+    private string _sessionSig = "";
+
+    private static bool SamePath(string a, string b) =>
+        ShellHelper.UrlToLocalPath(a).TrimEnd('\\')
+            .Equals(ShellHelper.UrlToLocalPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+
+    private bool IsOtherLiveExplorer(long hwnd)
+    {
+        var h = new IntPtr(hwnd);
+        if (h == _explorer.MainHwnd || !IsWindow(h)) return false;
+        var sb = new System.Text.StringBuilder(64);
+        GetClassName(h, sb, 64);
+        return sb.ToString() == "CabinetWClass";
+    }
+
+    /// <summary>現在のタブ構成を settings.Session に記録する（変更があったときだけ保存）。</summary>
+    private void PersistSession()
+    {
+        if (_tabs.Count == 0) return;
+        long me = _explorer.MainHwnd.ToInt64();
+        var entry = new SessionWindow
+        {
+            Hwnd = me, ActiveIndex = _activeIndex,
+            Tabs = _tabs.Select(t => new TabEntry { Path = t.Url, Label = t.Label, Locked = t.Locked }).ToList(),
+        };
+        string sig = entry.ActiveIndex + "|" + string.Join("\n",
+            entry.Tabs.Select(t => t.Path + "\t" + t.Label + "\t" + t.Locked));
+        if (sig == _sessionSig) return;
+        _sessionSig = sig;
+
+        var list = _settings.Session;
+        int i = list.FindIndex(w => w.Hwnd == me);
+        if (i >= 0) list[i] = entry; else list.Add(entry);
+        if (list.Count > 20) list.RemoveRange(0, list.Count - 20);
+        _saveSettings();
+    }
+
+    /// <summary>
+    /// このウィンドウ用の保存済みタブ状態を探して復元する。
+    /// 1) 同じHWND（Explorerが開いたまま本アプリだけ再起動した場合）
+    /// 2) 現在のフォルダを含み、まだ生きたExplorerに使われていない状態（再ログオン後など）
+    /// </summary>
+    private bool TryRestoreSession(string currentUrl)
+    {
+        long me = _explorer.MainHwnd.ToInt64();
+        var hit = _settings.Session.FirstOrDefault(w => w.Hwnd == me && w.Tabs.Count > 0)
+               ?? _settings.Session.FirstOrDefault(w => w.Tabs.Count > 0
+                    && !IsOtherLiveExplorer(w.Hwnd)
+                    && w.Tabs.Any(t => SamePath(t.Path, currentUrl)));
+        if (hit == null) return false;
+
+        foreach (var t in hit.Tabs)
+            _tabs.Add(new TabData(t.Path) { Label = t.Label, Locked = t.Locked });
+
+        int idx = _tabs.FindIndex(t => SamePath(t.Url, currentUrl));
+        if (idx < 0)
+        {
+            idx = Math.Clamp(hit.ActiveIndex, 0, _tabs.Count - 1);
+            _tabs[idx].Url = currentUrl;
+        }
+        _activeIndex = idx;
+        hit.Hwnd = me; // このウィンドウが使用済みであることを記録
+        return true;
+    }
+
+    /// <summary>Explorerウィンドウが閉じられたとき、そのタブ状態を破棄する。</summary>
+    public void ForgetSession()
+    {
+        long me = _explorer.MainHwnd.ToInt64();
+        if (_settings.Session.RemoveAll(w => w.Hwnd == me) > 0) _saveSettings();
     }
 
     // ── フォルダアイコン取得 ──────────────────────────────────────
@@ -579,6 +656,7 @@ public class OverlayBar : Window
     // ── タブUI ───────────────────────────────────────────────────
     public void RebuildTabStrip()
     {
+        PersistSession();
         _tabStrip.Children.Clear();
         // タブ列右端をリセット（どちらのドラッグ中でもないときは再計算後に更新）
         bool anyDragging = _isDragging || _isFolderDragging || _isCrossBarTarget;
@@ -854,7 +932,7 @@ public class OverlayBar : Window
         // ×ボタン: Borderで囲んでクリック領域を広く
         var closeBtnInner = new TextBlock
         {
-            Text = "×", FontSize = 14,
+            Text = "×", FontSize = 18,
             Foreground = new SolidColorBrush(TextMuted),
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -1725,7 +1803,20 @@ public class OverlayBar : Window
         btn.MouseEnter += (_, _) => btn.Background =
             new SolidColorBrush(IsDark ? Color.FromArgb(60, 255, 255, 255) : Color.FromArgb(40, 0, 0, 0));
         btn.MouseLeave += (_, _) => btn.Background = MediaBrushes.Transparent;
-        btn.MouseLeftButtonDown += (_, _) => onClick();
+        // 押した瞬間に開くと、StaysOpen=falseのPopupがマウスアップで閉じてしまい
+        // 「長押し中だけ表示」になる。クリック完了（ボタン上でのMouseUp）で実行する。
+        bool pressed = false;
+        btn.MouseLeftButtonDown += (_, e) => { pressed = true; btn.CaptureMouse(); e.Handled = true; };
+        btn.MouseLeftButtonUp   += (_, e) =>
+        {
+            if (!pressed) return;
+            pressed = false;
+            bool inside = btn.IsMouseOver;
+            btn.ReleaseMouseCapture();
+            e.Handled = true;
+            if (inside) onClick();
+        };
+        btn.LostMouseCapture += (_, _) => pressed = false;
         return btn;
     }
 

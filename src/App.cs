@@ -31,6 +31,7 @@ public partial class App : Application
         base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         CrashLogger.Install(this);
+        SessionEnding += (_, _) => _sessionEnding = true;
 
         _settings = SettingsStore.Load();
         SetupTrayIcon();
@@ -99,10 +100,14 @@ public partial class App : Application
         if (_bars.TryGetValue(hwnd, out var bar)) bar.HideBar();
     }
 
+    private bool _sessionEnding;
+
     private void OnClosed(IntPtr hwnd)
     {
         if (!_bars.TryGetValue(hwnd, out var bar)) return;
         _bars.Remove(hwnd);
+        // ユーザーがExplorerを閉じた場合のみタブ状態を破棄（ログオフ/シャットダウン時は残す）
+        if (!_sessionEnding) bar.ForgetSession();
         bar.Close();
     }
 

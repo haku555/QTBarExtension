@@ -126,6 +126,7 @@ QTBarExtension
   ├── ExplorerWatcher          WinEvent Hook で全Explorerウィンドウを監視
   │     ├── SetWinEventHook    移動・リサイズ・フォーカス・開閉 を検知
   │     └── ExplorerWindowInfo ReBarWindow32 の位置からバー挿入点を計算
+  │           └── FastRepush   ShellViewがバー下に潜り込んだ瞬間、フック内で即時に押し下げ直す
   │
   ├── OverlayBar (WPF Window)  パス欄の下に追従するバーウィンドウ
   │     ├── グループタブ       TabGroup の切り替え
@@ -142,6 +143,20 @@ QTBarExtension
   │
   └── SettingsStore            %AppData%\QTBarExtension\settings.json に保存
 ```
+
+#### ShellViewのチラつき対策
+
+Explorerはアクティブ切替・リサイズ時にShellViewを「バー無し」の位置へ再配置する。
+補正が非同期（スロットル＋Dispatcher経由）だと数百ms潜り込んだ状態が見えるため、
+`ExplorerWatcher.OnWinEvent`内で`FastRepush()`を直接呼び、イベント受信と同じ処理内で補正する
+（±3pxガードで冪等。`LastBarHeight==0`＝バー非表示中は何もしない）。
+別プロセスのウィンドウはサブクラス化できないため、完全な無描画は保証できない。
+
+#### タブ状態の復元
+
+タブ構成を変えるたびに`settings.json`の`Session`へ保存（Explorerウィンドウごと）。起動後の初回同期で、
+同じHWND、または現在のフォルダを含む未使用の保存状態があれば復元する。
+Explorerを閉じたときだけ破棄し、アプリ終了・ログオフ時は残す。
 
 ### なぜ壊れにくいのか
 

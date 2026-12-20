@@ -78,13 +78,40 @@ public class ExplorerWindowInfo
         // 再入防止: MoveWindow実行中にLOCATIONCHANGEが発火しても無視
         if (_isPushing) return false;
         _isPushing = true;
-        try { return PushShellViewDownCore(barInsertY, barHeight); }
+        try { return PushShellViewDownCore(barInsertY, barHeight, useCache: false); }
         finally { _isPushing = false; }
     }
 
-    private bool PushShellViewDownCore(int barInsertY, int barHeight)
+    /// <summary>
+    /// フックのコールバック内から即時に呼ぶ高速補正（スロットル・Dispatcher経由なし）。
+    /// Explorerがレイアウトをリセットして ShellView がタブバー下に潜り込んだ状態を
+    /// 可能な限り早く（イベント受信と同じメッセージ処理内で）元に戻す。
+    /// 既に正しい位置なら±3pxガードで何もしないため、連続して呼んでもループしない。
+    /// </summary>
+    public bool FastRepush()
     {
-        var targets = GetContentWindows();
+        if (LastBarHeight <= 0 || _isPushing) return false;
+        if (ContentWindowHandles.Count == 0) return false;
+        if (!IsVisible) return false;
+        if (!TryGetBarInsertionPoint(out _, out int insertY)) return false;
+        _isPushing = true;
+        try { return PushShellViewDownCore(insertY, LastBarHeight, useCache: true); }
+        finally { _isPushing = false; }
+    }
+
+    private bool PushShellViewDownCore(int barInsertY, int barHeight, bool useCache)
+    {
+        List<IntPtr> targets;
+        if (useCache)
+        {
+            targets = [];
+            foreach (var h in ContentWindowHandles)
+                if (IsWindow(h) && IsWindowVisible(h)) targets.Add(h);
+        }
+        else
+        {
+            targets = GetContentWindows();
+        }
         if (targets.Count == 0) return false;
 
         // barInsertY/barHeightはスクリーン座標
@@ -111,7 +138,7 @@ public class ExplorerWindowInfo
             int newH = svRect.Bottom - targetTopScreen;
             if (newH < 20) continue;
 
-            MoveWindow(sv, ptTopLeft.X, ptTopLeft.Y, newW, newH, true);
+            RepositionContent(sv, ptTopLeft.X, ptTopLeft.Y, newW, newH);
             pushed = true;
         }
         if (pushed)
@@ -124,6 +151,18 @@ public class ExplorerWindowInfo
             ContentWindowHandles.AddRange(targets);
         }
         return pushed;
+    }
+
+    /// <summary>
+    /// MoveWindowは旧クライアント内容を新位置へビットコピーするため、Explorer側の再描画が
+    /// 遅れると一覧の上部が二重に見える。SWP_NOCOPYBITSでコピーを禁止し、全子ウィンドウを
+    /// 無効化して再描画させる。
+    /// </summary>
+    private static void RepositionContent(IntPtr hwnd, int x, int y, int w, int h)
+    {
+        SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
 
     public void RestoreShellView(int barInsertY)
@@ -142,9 +181,10 @@ public class ExplorerWindowInfo
             int newH = svRect.Bottom - barInsertY;
             if (newH < 20) continue;
 
-            MoveWindow(sv, pt.X, pt.Y, newW, newH, true);
+            RepositionContent(sv, pt.X, pt.Y, newW, newH);
         }
         _savedBarHeight = 0;
+        LastBarHeight   = 0; // バー非表示中はフック側の高速補正も止める
     }
 
     public string GetCurrentPath()
@@ -232,11 +272,25 @@ public class ExplorerWatcher : IDisposable
     {
         if (hwnd == IntPtr.Zero) return;
 
+        // アクティブ/非アクティブ切替時にExplorerが再レイアウトするため、
+        // 前面ウィンドウ変更の時点で全Explorerを即時補正する
+        if (ev == EVENT_SYSTEM_FOREGROUND)
+        {
+            lock (_lock)
+            {
+                foreach (var w in _windows.Values) w.FastRepush();
+            }
+        }
+
         if (ev == EVENT_OBJECT_LOCATIONCHANGE)
         {
             // ── CabinetWClass本体の移動/リサイズ ─────────────────
             if (idObject == 0 && IsCabinetWClass(hwnd))
             {
+                lock (_lock)
+                {
+                    if (_windows.TryGetValue(hwnd, out var infoFast)) infoFast.FastRepush();
+                }
                 lock (_lock)
                 {
                     if (_lastLocationChange.TryGetValue(hwnd, out uint last) &&
@@ -263,6 +317,8 @@ public class ExplorerWatcher : IDisposable
                     {
                         if (!kv.Value.ContentWindowHandles.Contains(hwnd)) continue;
                         IntPtr owner = kv.Key;
+                        // まず即時補正（ここで潜り込みを直す。以降のスロットル付き通知は保険）
+                        kv.Value.FastRepush();
                         // 専用スロットリング（300ms）
                         if (_lastSvChange.TryGetValue(owner, out uint last2) &&
                             time - last2 < 300) break;

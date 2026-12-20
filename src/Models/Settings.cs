@@ -10,6 +10,15 @@ public class TabEntry
 {
     public string Path  { get; set; } = "";
     public string Label { get; set; } = "";
+    public bool   Locked { get; set; }
+}
+
+/// <summary>終了時に復元するExplorerウィンドウ1つ分のタブ状態。</summary>
+public class SessionWindow
+{
+    public long           Hwnd        { get; set; }
+    public int            ActiveIndex { get; set; }
+    public List<TabEntry> Tabs        { get; set; } = [];
 }
 
 public class TabGroup
@@ -31,6 +40,8 @@ public class AppSettings
 {
     public List<TabGroup>    TabGroups        { get; set; } = [];
     public List<HistoryItem> History          { get; set; } = [];
+    // 前回のタブ状態（アプリ再起動時にタブを1つへ戻さず復元するため）
+    public List<SessionWindow> Session        { get; set; } = [];
     public int               MaxHistory       { get; set; } = 200;
     // 注意：自動起動の実際の有効/無効はレジストリ（Core.StartupRegistration）が正であり、
     // このフラグはUIから参照/更新されない。settings.jsonの後方互換性のためフィールドのみ残置。
