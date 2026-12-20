@@ -113,7 +113,13 @@ public class PreviewSettings
     public int TextMaxFontSize { get; set; } = 256;
 
     /// <summary>テキストプレビューで読み込む先頭バイト数 (KiB)</summary>
-    public int TextReadKiB { get; set; } = 1;
+    public int TextReadKiB
+    {
+        get => _textReadKiB;
+        // 旧既定値(1KiB)のまま保存されている設定は、全文が見えるよう新既定値へ移行する
+        set => _textReadKiB = value <= 1 ? 2048 : value;
+    }
+    private int _textReadKiB = 2048;
 
     /// <summary>動画・音声プレビューの再生音量 (0-100)</summary>
     public int PlaybackVolume { get; set; } = 50;

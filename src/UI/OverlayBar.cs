@@ -192,6 +192,21 @@ public class OverlayBar : Window
         var files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
         if (files == null) return;
 
+        // タブ上へのドロップ: そのタブのフォルダへ移動／コピー（上書き確認はExplorer標準ダイアログ）
+        if (_hoverTabIndex >= 0 && _hoverTabIndex < _tabs.Count)
+        {
+            string dest = _tabs[_hoverTabIndex].LocalPath;
+            bool move   = ResolveMove(e, files, dest);
+            ClearTabHover();
+            ResetFolderDragState();
+            RebuildTabStrip();
+            FileTransferService.TransferAsync(files, dest, move,
+                new WindowInteropHelper(this).Handle);
+            e.Effects = move ? DragDropEffects.Move : DragDropEffects.Copy;
+            e.Handled = true;
+            return;
+        }
+
         // ドロップ位置を確定（DragOver中のインジケーター位置を使用）
         int insertAt = (_dropTargetIndex == CloneZoneIndex || _dropTargetIndex < 0)
             ? _tabs.Count  // 末尾に追加
@@ -247,6 +262,7 @@ public class OverlayBar : Window
         }
 
         // 実際にバー外へ出た
+        ClearTabHover();
         RemoveFolderIndicator();
         _dropTargetIndex         = -1;
         _isFolderDragging        = false;
@@ -294,6 +310,21 @@ public class OverlayBar : Window
 
         // Win32 GetCursorPosで座標取得（e.GetPosition(_tabStrip)は子要素上で不正確になる）
         GetCursorPos(out POINT curPt);
+
+        // タブ上にいるか判定（フォルダを含むドロップは中央部のみ＝両端は従来の「新タブ挿入」）
+        int hover = HitTestTabForDrop(curPt, (string[]?)e.Data.GetData(DataFormats.FileDrop));
+        if (hover != _hoverTabIndex) SetTabHover(hover);
+        if (hover >= 0)
+        {
+            if (_dropTargetIndex != -1) { RemoveFolderIndicator(); _dropTargetIndex = -1; }
+            _lastFolderDragLocalX = double.NaN;
+            var fl = (string[]?)e.Data.GetData(DataFormats.FileDrop) ?? [];
+            e.Effects = ResolveMove(e, fl, _tabs[hover].LocalPath)
+                ? DragDropEffects.Move : DragDropEffects.Copy;
+            e.Handled = true;
+            return;
+        }
+
         var stripOrigin = _tabStrip.PointToScreen(new Point(0, 0));
         double localX = curPt.X - stripOrigin.X;
         if (!double.IsNaN(_lastFolderDragLocalX) && Math.Abs(localX - _lastFolderDragLocalX) < 8.0)
@@ -360,6 +391,92 @@ public class OverlayBar : Window
             _tabStrip.Children.Remove(_folderIndicator);
         _folderIndicator         = null;
         _folderIndicatorChildIdx = -1;
+    }
+
+    // ── タブ上へのファイルD&D（移動／コピー） ─────────────────────
+    private int     _hoverTabIndex = -1;
+    private Border? _hoverChip;
+    private Brush?  _hoverChipOrigBg;
+    private Brush?  _hoverChipOrigBorder;
+    private Thickness _hoverChipOrigThickness;
+
+    private void ResetFolderDragState()
+    {
+        _dropTargetIndex         = -1;
+        _isFolderDragging        = false;
+        _tabStripRightCache      = 0;
+        _dragTabWidths           = [];
+        _lastFolderDragLocalX    = double.NaN;
+        _folderIndicator         = null;
+        _folderIndicatorChildIdx = -1;
+    }
+
+    /// <summary>Ctrl=コピー / Shift=移動 / 無修飾=同一ドライブは移動・別ドライブはコピー（Explorer準拠）</summary>
+    private static bool ResolveMove(DragEventArgs e, string[] files, string destDir)
+    {
+        if (e.KeyStates.HasFlag(DragDropKeyStates.ControlKey)) return false;
+        if (e.KeyStates.HasFlag(DragDropKeyStates.ShiftKey))   return true;
+        return files.Length > 0 && FileTransferService.IsSameDrive(files[0], destDir);
+    }
+
+    /// <summary>カーソル下のタブ番号を返す（なければ-1）。移動先として不正なタブも-1。</summary>
+    private int HitTestTabForDrop(POINT pt, string[]? files)
+    {
+        if (files == null || files.Length == 0) return -1;
+        bool hasFolder = files.Any(Directory.Exists);
+        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+
+        int idx = 0;
+        foreach (var child in _tabStrip.Children)
+        {
+            if (child is not Border chip || !chip.IsHitTestVisible) continue;
+            if (idx >= _tabs.Count) break; // ＋ボタン以降
+            int i = idx++;
+            if (chip.ActualWidth <= 0) continue;
+
+            var o  = chip.PointToScreen(new Point(0, 0));
+            double w = chip.ActualWidth * scale, h = chip.ActualHeight * scale;
+            if (pt.Y < o.Y || pt.Y > o.Y + h || pt.X < o.X || pt.X > o.X + w) continue;
+
+            // フォルダを含む場合、両端25%は従来どおり新タブ挿入位置として扱う
+            if (hasFolder && (pt.X < o.X + w * 0.25 || pt.X > o.X + w * 0.75)) return -1;
+
+            return Directory.Exists(_tabs[i].LocalPath) ? i : -1;
+        }
+        return -1;
+    }
+
+    private void SetTabHover(int index)
+    {
+        ClearTabHover();
+        _hoverTabIndex = index;
+        if (index < 0) return;
+        int n = 0;
+        foreach (var child in _tabStrip.Children)
+        {
+            if (child is not Border chip || !chip.IsHitTestVisible) continue;
+            if (n++ != index) continue;
+            _hoverChip       = chip;
+            _hoverChipOrigBg = chip.Background;
+            _hoverChipOrigBorder = chip.BorderBrush;
+            _hoverChipOrigThickness = chip.BorderThickness;
+            chip.Background  = new SolidColorBrush(Color.FromArgb(90, Accent.R, Accent.G, Accent.B));
+            chip.BorderBrush = new SolidColorBrush(Accent);
+            chip.BorderThickness = new Thickness(1);
+            break;
+        }
+    }
+
+    private void ClearTabHover()
+    {
+        if (_hoverChip != null)
+        {
+            // 見た目はRebuildTabStripで確実に戻るが、再構築しない経路のため直接復元
+            _hoverChip.Background = _hoverChipOrigBg;
+            _hoverChip.BorderBrush = _hoverChipOrigBorder;
+            _hoverChip.BorderThickness = _hoverChipOrigThickness;
+        }
+        _hoverChip = null; _hoverChipOrigBg = null; _hoverTabIndex = -1;
     }
 
     private int CalcFolderDropIndex(double localX)

@@ -29,7 +29,7 @@ public class SettingsWindow : Window
         Height = 620;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
-        var tab = new TabControl { Margin = new Thickness(8) };
+        var tab = new TabControl { Margin = new Thickness(8), Template = MakeFixedTabTemplate() };
         tab.Items.Add(MakeGeneralTab());
         tab.Items.Add(MakeGroupsTab());
         tab.Items.Add(MakeHistoryTab());
@@ -39,6 +39,28 @@ public class SettingsWindow : Window
         tab.Items.Add(MakePreviewWindowTab());
         tab.Items.Add(MakeAboutTab());
         Content = tab;
+    }
+
+    /// <summary>
+    /// タブ見出しを折り返し(WrapPanel)で固定配置するテンプレート。
+    /// 標準のTabPanelは複数行のとき、選択した行を下へ移動して見出しが入れ替わるため使わない。
+    /// </summary>
+    private static ControlTemplate MakeFixedTabTemplate()
+    {
+        const string xaml = @"
+<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+                 xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+                 TargetType='TabControl'>
+  <DockPanel>
+    <WrapPanel DockPanel.Dock='Top' IsItemsHost='True'/>
+    <Border Background='{TemplateBinding Background}'
+            BorderBrush='{TemplateBinding BorderBrush}'
+            BorderThickness='1' Padding='{TemplateBinding Padding}'>
+      <ContentPresenter ContentSource='SelectedContent'/>
+    </Border>
+  </DockPanel>
+</ControlTemplate>";
+        return (ControlTemplate)System.Windows.Markup.XamlReader.Parse(xaml);
     }
 
     // ── タブグループ管理 ─────────────────────────────────────────
@@ -1143,7 +1165,7 @@ public class SettingsWindow : Window
         panel.Children.Add(txtHeader);
         panel.Children.Add(MakeIntRow("最大幅 (px):",   p.TextMaxWidth,  64, 2048, v => { p.TextMaxWidth  = v; _save(); }));
         panel.Children.Add(MakeIntRow("最大高 (px):",   p.TextMaxHeight, 64, 2048, v => { p.TextMaxHeight = v; _save(); }));
-        panel.Children.Add(MakeIntRow("読み込みサイズ (KiB):", p.TextReadKiB, 1, 1024, v => { p.TextReadKiB = v; _save(); }));
+        panel.Children.Add(MakeIntRow("読み込みサイズ (KiB):", p.TextReadKiB, 2, 65536, v => { p.TextReadKiB = v; _save(); }));
 
         // フォントサイズ（テキストタブと同じ設定を参照）
         var txtFontSizeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };

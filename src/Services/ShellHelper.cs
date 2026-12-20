@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using QTBarExtension.Core;
 
 namespace QTBarExtension.Services;
 
@@ -106,10 +107,35 @@ public static class ShellHelper
         return url;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _nameCache
+        = new(StringComparer.OrdinalIgnoreCase);
+
     public static string GetDisplayName(string pathOrUrl)
     {
         string local = UrlToLocalPath(pathOrUrl);
-        string name  = System.IO.Path.GetFileName(local.TrimEnd('\\'));
-        return string.IsNullOrEmpty(name) ? local : name;
+        if (string.IsNullOrEmpty(local)) return local;
+
+        // Explorerと同じ表示名（「Documents」→「ドキュメント」、ドライブ名など）を使う
+        if (_nameCache.TryGetValue(local, out var cached)) return cached;
+        string name = "";
+        try
+        {
+            if (System.IO.Directory.Exists(local))
+            {
+                var shfi = new NativeMethods.SHFILEINFO();
+                IntPtr r = NativeMethods.SHGetFileInfo(local, 0, ref shfi,
+                    (uint)Marshal.SizeOf(shfi), 0x00000200 /* SHGFI_DISPLAYNAME */);
+                if (r != IntPtr.Zero) name = shfi.szDisplayName ?? "";
+            }
+        }
+        catch { }
+        if (string.IsNullOrEmpty(name))
+        {
+            name = System.IO.Path.GetFileName(local.TrimEnd('\\'));
+            if (string.IsNullOrEmpty(name)) name = local;
+        }
+        if (_nameCache.Count > 500) _nameCache.Clear();
+        _nameCache[local] = name;
+        return name;
     }
 }

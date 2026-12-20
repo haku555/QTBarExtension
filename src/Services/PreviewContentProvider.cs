@@ -639,8 +639,20 @@ public class PreviewContentProvider
     {
         int maxBytes = Math.Max(1, _settings.TextReadKiB) * 1024;
         var buffer = new byte[maxBytes];
-        int read = stream.Read(buffer, 0, maxBytes);
+        int read = 0;
+        // Read() は要求より少なく返すことがあるため、上限まで／終端まで繰り返す
+        while (read < maxBytes)
+        {
+            int n = stream.Read(buffer, read, maxBytes - read);
+            if (n <= 0) break;
+            read += n;
+        }
         if (read <= 0) return "";
+        bool truncated = false;
+        if (read == maxBytes)
+        {
+            try { truncated = stream.ReadByte() != -1; } catch { }
+        }
 
         Encoding enc = Encoding.UTF8;
         int skip = 0;
@@ -661,8 +673,12 @@ public class PreviewContentProvider
             enc = LooksLikeUtf8(buffer, read) ? Encoding.UTF8 : Encoding.GetEncoding(932);
         }
 
-        try { return enc.GetString(buffer, skip, read - skip); }
-        catch { return Encoding.UTF8.GetString(buffer, 0, read); }
+        string text;
+        try { text = enc.GetString(buffer, skip, read - skip); }
+        catch { text = Encoding.UTF8.GetString(buffer, 0, read); }
+        if (truncated)
+            text += "\n\n… （読み込みサイズ上限のため以降を省略。設定で変更できます）";
+        return text;
     }
 
     private static bool LooksLikeUtf8(byte[] buf, int len)

@@ -31,16 +31,14 @@ public class GroupEditDialog : Window
     public GroupEditDialog(TabGroup? existing)
     {
         Title  = existing == null ? "グループを追加" : "グループを編集";
-        Width  = 340;
-        Height = 260;
+        Width  = 360;
+        SizeToContent = SizeToContent.Height; // ボタンが切れないよう内容に合わせる
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ResizeMode = ResizeMode.NoResize;
 
         var grid = new Grid { Margin = new Thickness(12) };
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 5; i++)
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition()); // 色リスト（伸縮）
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // ボタン
 
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -126,8 +124,8 @@ public class GroupEditDialog : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 8, 0, 0),
         };
-        var ok     = new Button { Content = "OK",         Width = 70, Margin = new Thickness(0, 0, 6, 0), IsDefault = true };
-        var cancel = new Button { Content = "キャンセル", Width = 80, IsCancel = true };
+        var ok     = new Button { Content = "OK", MinWidth = 80, Height = 28, Padding = new Thickness(12, 2, 12, 2), Margin = new Thickness(0, 0, 6, 0), IsDefault = true };
+        var cancel = new Button { Content = "キャンセル", MinWidth = 96, Height = 28, Padding = new Thickness(12, 2, 12, 2), IsCancel = true };
         ok.Click     += (_, _) => { Build(); DialogResult = true; };
         cancel.Click += (_, _) => { DialogResult = false; };
         btns.Children.Add(ok);

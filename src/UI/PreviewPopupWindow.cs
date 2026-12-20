@@ -297,6 +297,11 @@ public class PreviewPopupWindow : Window
                 bool onInfoText = IsClientPointOnInfoText(clientX, clientY);
 
                 SetFocus(hwnd);
+                // 再生ボタン／シークバー上のクリックではフォーカスを奪わない。
+                // 奪うとButtonがキーボードフォーカスを失い、押下状態とマウスキャプチャが
+                // 解除されてClickが発火しない（停止・再生できない原因）。
+                if (IsClientPointOnElement(_controlPanel, clientX, clientY))
+                    return IntPtr.Zero;
                 if (onInfoText)
                     Dispatcher.BeginInvoke(() => _infoText?.Focus(), DispatcherPriority.Input);
                 else if (_textBox != null)
@@ -314,6 +319,20 @@ public class PreviewPopupWindow : Window
     /// ウィンドウクライアント座標 (clientX, clientY) が _infoText 要素の
     /// レイアウト矩形内に収まるかを判定する。
     /// </summary>
+    private bool IsClientPointOnElement(FrameworkElement? el, int clientX, int clientY)
+    {
+        try
+        {
+            if (el == null || !el.IsVisible) return false;
+            var tl = el.TranslatePoint(new Point(0, 0), this);
+            var br = el.TranslatePoint(new Point(el.ActualWidth, el.ActualHeight), this);
+            double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            return clientX >= tl.X * dpi && clientX <= br.X * dpi &&
+                   clientY >= tl.Y * dpi && clientY <= br.Y * dpi;
+        }
+        catch { return false; }
+    }
+
     private bool IsClientPointOnInfoText(int clientX, int clientY)
     {
         try
