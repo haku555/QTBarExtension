@@ -52,6 +52,13 @@ public class PreviewPopupWindow : Window
     private int[] _animDelaysMs = [];
     private int _animFrameIndex;
     private bool _animPlaying;
+    private long _animBytesHeld;   // 保持中フレームの概算メモリ量（解放後のGC判断用）
+
+    // アニメーション画像のメモリ上限。
+    // MaxAnimStoreBytes : 保持するフレーム総量（表示サイズへ縮小して保持し、超える分は末尾を切り捨て）
+    // MaxAnimDecodeBytes: 原寸デコード時の見積もりがこれを超える場合はアニメーションせず先頭フレームのみ表示
+    private const long MaxAnimStoreBytes  = 192L * 1024 * 1024;
+    private const long MaxAnimDecodeBytes = 1024L * 1024 * 1024;
 
     // 透過部分の背景ブラシキャッシュ（市松模様用）
     private Brush? _checkerBrushCache;
@@ -530,14 +537,23 @@ public class PreviewPopupWindow : Window
         _folderIndex = info.FolderIndex;
         UpdateNavRow();
 
-        UIElement? content = info.Kind switch
+        UIElement? content;
+        try
         {
-            Services.PreviewKind.Image => BuildImage(info),
-            Services.PreviewKind.Video => BuildVideo(info),
-            Services.PreviewKind.Audio => BuildAudio(info),
-            Services.PreviewKind.Text  => BuildText(info),
-            _                          => null,
-        };
+            content = info.Kind switch
+            {
+                Services.PreviewKind.Image => BuildImage(info),
+                Services.PreviewKind.Video => BuildVideo(info),
+                Services.PreviewKind.Audio => BuildAudio(info),
+                Services.PreviewKind.Text  => BuildText(info),
+                _                          => null,
+            };
+        }
+        catch (Exception ex)
+        {
+            CrashLogger.Write("Preview build failed: " + info.DisplayPath, ex);
+            content = null;
+        }
 
         if (content == null) { Hide(); return; }
 
@@ -814,10 +830,28 @@ public class PreviewPopupWindow : Window
         int[]? delays = null;
         int canvasW = 0, canvasH = 0;
 
+        // 事前プローブ: 原寸デコードした場合のメモリ見積もりが上限を超えるなら、
+        // 全フレームを展開せず先頭フレームの静止画で表示する（OOMクラッシュ対策）
         try
         {
-            byte[] fileBytes = System.IO.File.ReadAllBytes(info.TempMediaPath!);
-            using var ms = new System.IO.MemoryStream(fileBytes);
+            using var probeFs = new System.IO.FileStream(info.TempMediaPath!,
+                System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite);
+            var probe = BitmapDecoder.Create(probeFs,
+                BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+            int pc = probe.Frames.Count;
+            if (pc > 0)
+            {
+                var pf = probe.Frames[0];
+                long est = (long)pc * pf.PixelWidth * pf.PixelHeight * 4;
+                if (est > MaxAnimDecodeBytes) return BuildStaticFirstFrame(info);
+            }
+        }
+        catch { }
+
+        try
+        {
+            using var ms = new System.IO.FileStream(info.TempMediaPath!,
+                System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite);
             var decoder = BitmapDecoder.Create(ms,
                 BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
             int count = decoder.Frames.Count;
@@ -831,9 +865,22 @@ public class PreviewPopupWindow : Window
                 canvasH = Math.Max(canvasH, f.PixelHeight);
             }
 
-            frames = new BitmapSource[count];
-            delays = new int[count];
-            for (int i = 0; i < count; i++)
+            // 表示サイズ(物理ピクセル)へ縮小して保持する。原寸のまま全フレーム保持すると
+            // 1枚で数百MB〜GB になりメモリ枯渇でクラッシュするため。
+            double fitScale = Math.Min(Math.Min(ContentWidth / canvasW, ContentHeight / canvasH), 1.0);
+            double dpiScale = Math.Max(1.0, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            double storeScale = Math.Min(1.0, fitScale * dpiScale);
+            int targetW = Math.Max(1, (int)Math.Ceiling(canvasW * storeScale));
+            int targetH = Math.Max(1, (int)Math.Ceiling(canvasH * storeScale));
+            long frameBytes = (long)targetW * targetH * 4;
+            // 保持量の上限を超える場合は末尾のフレームを切り捨てる（先頭から再生してループ）
+            int useCount = (int)Math.Max(2, Math.Min(count, MaxAnimStoreBytes / Math.Max(1, frameBytes)));
+            useCount = Math.Min(useCount, count);
+            _animBytesHeld = frameBytes * useCount;
+
+            frames = new BitmapSource[useCount];
+            delays = new int[useCount];
+            for (int i = 0; i < useCount; i++)
             {
                 var f = decoder.Frames[i];
 
@@ -859,7 +906,8 @@ public class PreviewPopupWindow : Window
 
                 // 前フレームの残像が出ないよう、フルサイズの透明キャンバスへ
                 // このフレームの画素だけを書き込んだ合成結果を保持する
-                frames[i] = ComposeFrameOnTransparentCanvas(f, canvasW, canvasH, offsetX, offsetY);
+                var composed = ComposeFrameOnTransparentCanvas(f, canvasW, canvasH, offsetX, offsetY);
+                frames[i] = storeScale < 1.0 ? ShrinkFrame(composed, targetW, targetH) : composed;
             }
 
             // FPS上書きが有効な場合、全フレームの遅延を固定値に置き換える
@@ -979,6 +1027,44 @@ public class PreviewPopupWindow : Window
         return canvas;
     }
 
+    /// <summary>
+    /// 合成済みフレームを指定サイズへ縮小し、独立したピクセルバッファとして確保し直す。
+    /// （TransformedBitmap のままだと元の原寸フレームを参照し続けメモリが減らないため、
+    /// CopyPixels で実体化する。型は BitmapSource のまま。）
+    /// </summary>
+    private static BitmapSource ShrinkFrame(BitmapSource src, int w, int h)
+    {
+        var tb = new TransformedBitmap(src,
+            new ScaleTransform((double)w / src.PixelWidth, (double)h / src.PixelHeight));
+        int tw = tb.PixelWidth, th = tb.PixelHeight;
+        int stride = tw * 4;
+        var buf = new byte[stride * th];
+        tb.CopyPixels(buf, stride, 0);
+        var bmp = BitmapSource.Create(tw, th, 96, 96, PixelFormats.Pbgra32, null, buf, stride);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    /// <summary>フレーム総量が大きすぎるアニメーション画像を、先頭フレームの静止画として表示する。</summary>
+    private UIElement BuildStaticFirstFrame(Services.PreviewInfo info)
+    {
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = (int)Math.Max(1, ContentWidth * 2);
+            bmp.UriSource = new Uri(info.TempMediaPath!, UriKind.Absolute);
+            bmp.EndInit();
+            bmp.Freeze();
+            info.Image = bmp;
+            info.Kind = Services.PreviewKind.Image;
+            info.IsAnimatedWebp = false;
+            return BuildImage(info);
+        }
+        catch { return MakeErrorBox("アニメーション画像が大きすぎて表示できません"); }
+    }
+
     private void OnAnimTick(object? sender, EventArgs e)
     {
         if (_animFrames == null || _animImage == null || !_animPlaying) return;
@@ -999,6 +1085,20 @@ public class PreviewPopupWindow : Window
         _animFrameIndex = 0;
         _animPlaying = false;
         _animImage = null;
+
+        // 大きなフレーム群を解放した後は LOH が断片化したまま居座りやすいので、
+        // 表示が片付いたアイドル時にまとめて回収する
+        long held = _animBytesHeld;
+        _animBytesHeld = 0;
+        if (held > 48L * 1024 * 1024)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                    System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect();
+            }), DispatcherPriority.ApplicationIdle);
+        }
     }
 
     private UIElement? BuildAudio(Services.PreviewInfo info)
@@ -1193,7 +1293,16 @@ public class PreviewPopupWindow : Window
         if (_timeLabel != null) _timeLabel.Text  = "0:00 / 0:00";
         try
         {
-            if (_media != null) { _media.Stop(); _media.Source = null; _media = null; }
+            if (_media != null)
+            {
+                var m = _media;
+                _media = null;
+                m.Stop();
+                // 既定の Manual のままだとビジュアルツリーから外れてもネイティブのメディアが閉じられず、
+                // ハンドル/メモリがホバーのたびに残り続ける。Close を指定した上でソースも外す。
+                m.UnloadedBehavior = MediaState.Close;
+                m.Source = null;
+            }
         }
         catch { }
         StopAnimWebp();

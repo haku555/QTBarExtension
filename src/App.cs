@@ -30,6 +30,7 @@ public partial class App : Application
     {
         base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        CrashLogger.Install(this);
 
         _settings = SettingsStore.Load();
         SetupTrayIcon();
@@ -38,6 +39,7 @@ public partial class App : Application
         _watcher.WindowAppeared += info => Dispatcher.InvokeAsync(() => EnsureBar(info));
         _watcher.WindowMoved    += info => Dispatcher.InvokeAsync(() => OnMoved(info));
         _watcher.WindowClosed   += hwnd => Dispatcher.InvokeAsync(() => OnClosed(hwnd));
+        _watcher.WindowHidden   += hwnd => Dispatcher.InvokeAsync(() => OnHidden(hwnd));
         _watcher.WindowFocused  += info => Dispatcher.InvokeAsync(() =>
         {
             if (_bars.TryGetValue(info.MainHwnd, out var bar))
@@ -62,7 +64,13 @@ public partial class App : Application
 
     private void EnsureBar(ExplorerWindowInfo info)
     {
-        if (_bars.ContainsKey(info.MainHwnd)) return;
+        if (_bars.TryGetValue(info.MainHwnd, out var existing))
+        {
+            // 最小化からの復帰など: バー(タブ状態)は破棄せず、隠れていれば再表示するだけ
+            if (info.IsVisible && existing.Visibility != Visibility.Visible)
+                existing.RefreshTabBarVisibility();
+            return;
+        }
         var bar = new OverlayBar(info, _settings, SaveSettings, _ => { });
         _bars[info.MainHwnd] = bar;
         if (_subFolderMenuService != null)
@@ -83,6 +91,12 @@ public partial class App : Application
         {
             bar.HideBar();
         }
+    }
+
+    // 最小化など: タブ状態を保持したままバーだけ隠す（Closeすると復帰時にタブが1つに戻る）
+    private void OnHidden(IntPtr hwnd)
+    {
+        if (_bars.TryGetValue(hwnd, out var bar)) bar.HideBar();
     }
 
     private void OnClosed(IntPtr hwnd)

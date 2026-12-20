@@ -129,9 +129,13 @@ public class PreviewHoverService : IDisposable
     {
         if (nCode >= 0 && wParam.ToInt32() == WM_MOUSEMOVE)
         {
-            var data = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-            _lastPtX = data.pt.X;
-            _lastPtY = data.pt.Y;
+            try
+            {
+                var data = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                _lastPtX = data.pt.X;
+                _lastPtY = data.pt.Y;
+            }
+            catch { }
         }
         return CallNextHookEx(_hookId, nCode, wParam, lParam);
     }
@@ -455,11 +459,19 @@ public class PreviewHoverService : IDisposable
 
                 if (info == null) { HidePopupImmediate(); return; }
 
-                EnsurePopup();
-                _popup!.ShowPreview(info, placeAt.X, placeAt.Y);
-                _currentIsAnimatedWebp = info.IsAnimatedWebp;
-                _currentFolderItems = folderItems;
-                _currentFolderIndex = folderIndex;
+                try
+                {
+                    EnsurePopup();
+                    _popup!.ShowPreview(info, placeAt.X, placeAt.Y);
+                    _currentIsAnimatedWebp = info.IsAnimatedWebp;
+                    _currentFolderItems = folderItems;
+                    _currentFolderIndex = folderIndex;
+                }
+                catch (Exception ex)
+                {
+                    CrashLogger.Write("ShowPreview failed", ex);
+                    HidePopupImmediate();
+                }
             });
         }, cts.Token);
     }
@@ -610,27 +622,45 @@ public class PreviewHoverService : IDisposable
         if (cls == "Progman" || cls == "WorkerW")
             return Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
 
+        object? shellObj = null, windowsObj = null;
         try
         {
             var shellType = Type.GetTypeFromProgID("Shell.Application");
             if (shellType == null) return null;
-            dynamic shell   = System.Activator.CreateInstance(shellType)!;
+            shellObj = System.Activator.CreateInstance(shellType)!;
+            dynamic shell   = shellObj;
             dynamic windows = shell.Windows();
+            windowsObj = windows;
             int count = (int)windows.Count;
             for (int i = 0; i < count; i++)
             {
+                object? winObj = null;
                 try
                 {
                     dynamic? win = windows.Item(i);
+                    winObj = win;
                     if (win == null) continue;
                     if ((IntPtr)(int)win.HWND == cabinet)
                         return ShellHelper.UrlToLocalPath((string?)win.LocationURL ?? "");
                 }
                 catch { }
+                finally { ReleaseCom(winObj); }
             }
         }
         catch { }
+        finally
+        {
+            // ホバーのたびに生成されるCOMオブジェクト(RCW)をGC任せにせず即解放する
+            ReleaseCom(windowsObj);
+            ReleaseCom(shellObj);
+        }
         return null;
+    }
+
+    private static void ReleaseCom(object? o)
+    {
+        try { if (o != null && Marshal.IsComObject(o)) Marshal.FinalReleaseComObject(o); }
+        catch { }
     }
 
     // ── DPI変換ヘルパー ───────────────────────────────────────────────
@@ -692,9 +722,9 @@ public class PreviewHoverService : IDisposable
         // プロセスIDが一致するトップレベルウィンドウは許可
         try
         {
+            // 16msごとに呼ばれるため Process.GetCurrentProcess()（毎回ハンドル確保）は使わない
             GetWindowThreadProcessId(fgWnd, out uint fgPid);
-            uint selfPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
-            if (fgPid == selfPid) return true;
+            if (fgPid == (uint)Environment.ProcessId) return true;
         }
         catch { }
 

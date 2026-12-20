@@ -184,6 +184,7 @@ public class ExplorerWatcher : IDisposable
     public event Action<ExplorerWindowInfo>? WindowMoved;
     public event Action<ExplorerWindowInfo>? WindowFocused;      // フォーカス取得時
     public event Action<IntPtr>?             WindowClosed;
+    public event Action<IntPtr>?             WindowHidden;       // 最小化/一時非表示（ウィンドウは存続）
 
     public IReadOnlyDictionary<IntPtr, ExplorerWindowInfo> Windows => _windows;
 
@@ -287,10 +288,14 @@ public class ExplorerWatcher : IDisposable
                         WindowAppeared?.Invoke(Register(hwnd));
                         break;
                     case EVENT_OBJECT_HIDE:
+                        // 非表示になっただけで破棄ではない → バー(タブ)は残して隠すだけ
+                        if (_windows.ContainsKey(hwnd))
+                            WindowHidden?.Invoke(hwnd);
+                        break;
                     case EVENT_OBJECT_DESTROY:
                         if (_windows.ContainsKey(hwnd))
                         {
-                            if (ev == EVENT_OBJECT_DESTROY) _windows.Remove(hwnd);
+                            _windows.Remove(hwnd);
                             WindowClosed?.Invoke(hwnd);
                         }
                         break;
@@ -316,7 +321,7 @@ public class ExplorerWatcher : IDisposable
                 lock (_lock)
                 {
                     if (_windows.ContainsKey(explorerHwnd))
-                        WindowClosed?.Invoke(explorerHwnd);
+                        WindowHidden?.Invoke(explorerHwnd);
                 }
                 break;
             case EVENT_SYSTEM_MINIMIZEEND:

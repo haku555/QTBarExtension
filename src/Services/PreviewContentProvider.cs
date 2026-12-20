@@ -55,12 +55,18 @@ public class PreviewContentProvider
     private readonly Dictionary<string, (BitmapImage Image, long Size)> _imageCache = new();
     private readonly LinkedList<string> _lru = new();
     private long _cacheBytes;
+    // Load() はバックグラウンドスレッドから並行して呼ばれ、ClearCache() はUIスレッドから呼ばれるため、
+    // Dictionary / LinkedList の破損を防ぐロックが必要
+    private readonly object _cacheLock = new();
 
     /// <summary>現在の画像キャッシュ使用量（バイト）</summary>
-    public long CacheUsageBytes => _cacheBytes;
+    public long CacheUsageBytes { get { lock (_cacheLock) return _cacheBytes; } }
 
     /// <summary>現在のキャッシュエントリ数</summary>
-    public int CacheEntryCount => _imageCache.Count;
+    public int CacheEntryCount { get { lock (_cacheLock) return _imageCache.Count; } }
+
+    // 圧縮フォルダ内の動画/音声の一時展開ファイルの上限（超えたら古い順に削除）
+    private const long TempDirMaxBytes = 512L * 1024 * 1024;
 
     private static readonly string _tempDir =
         Path.Combine(Path.GetTempPath(), "QTBarExtension_Preview");
@@ -69,13 +75,41 @@ public class PreviewContentProvider
     {
         _settings = settings;
         try { Directory.CreateDirectory(_tempDir); } catch { }
+        // 前回までのセッションが残した一時ファイルを削除（ハッシュ値がセッションごとに変わるため再利用されない）
+        System.Threading.Tasks.Task.Run(() => PruneTempDir(null, TimeSpan.Zero));
+    }
+
+    /// <summary>
+    /// 一時展開フォルダを掃除する。olderThan 指定時はそれより古いファイルを削除、
+    /// いずれの場合も合計が TempDirMaxBytes を超える間は古い順に削除する。keep は削除しない。
+    /// </summary>
+    private static void PruneTempDir(string? keep, TimeSpan? olderThan = null)
+    {
+        try
+        {
+            var dir = new DirectoryInfo(_tempDir);
+            if (!dir.Exists) return;
+            var files = dir.GetFiles().OrderBy(f => f.LastWriteTimeUtc).ToList();
+            long total = files.Sum(f => f.Length);
+            foreach (var f in files)
+            {
+                bool old = olderThan.HasValue && DateTime.UtcNow - f.LastWriteTimeUtc >= olderThan.Value;
+                if (!old && total <= TempDirMaxBytes) break;
+                if (keep != null && string.Equals(f.FullName, keep, StringComparison.OrdinalIgnoreCase)) continue;
+                try { long len = f.Length; f.Delete(); total -= len; } catch { }
+            }
+        }
+        catch { }
     }
 
     public void ClearCache()
     {
-        _imageCache.Clear();
-        _lru.Clear();
-        _cacheBytes = 0;
+        lock (_cacheLock)
+        {
+            _imageCache.Clear();
+            _lru.Clear();
+            _cacheBytes = 0;
+        }
         try
         {
             if (Directory.Exists(_tempDir))
@@ -349,14 +383,15 @@ public class PreviewContentProvider
                     ms.Position = 0;
                     var (rw, rh) = GetActualImageSizeFromStream(ms);
                     ms.Position = 0;
-                    var bmp = DecodeImage(ms);
+                    var bmp = DecodeImage(ms, rw, rh);
                     if (bmp != null)
                     {
                         info.Image = bmp;
                         info.Dimensions = rw > 0
                             ? $"{rw} x {rh}"
                             : $"{bmp.PixelWidth} x {bmp.PixelHeight}";
-                        AddToCache(cacheKey, bmp, ms.Length);
+                        // キャッシュ容量はデコード後のメモリ量で見積もる（圧縮サイズだと過小評価になる）
+                        AddToCache(cacheKey, bmp, (long)bmp.PixelWidth * bmp.PixelHeight * 4);
                     }
                 }
                 if (info.Image != null && string.IsNullOrEmpty(info.Dimensions))
@@ -376,9 +411,12 @@ public class PreviewContentProvider
                     SanitizeFileName(archivePath.GetHashCode().ToString("X") + "_" + Path.GetFileName(entry.Key)));
                 if (!File.Exists(tempPath))
                 {
-                    using var stream = entry.OpenEntryStream();
-                    using var fs = File.Create(tempPath);
-                    stream.CopyTo(fs);
+                    using (var stream = entry.OpenEntryStream())
+                    using (var fs = File.Create(tempPath))
+                    {
+                        stream.CopyTo(fs);
+                    }
+                    PruneTempDir(tempPath);
                 }
                 info.TempMediaPath = tempPath;
                 break;
@@ -413,14 +451,14 @@ public class PreviewContentProvider
                     ms.Position = 0;
                     var (rw, rh) = GetActualImageSizeFromStream(ms);
                     ms.Position = 0;
-                    var bmp = DecodeImage(ms);
+                    var bmp = DecodeImage(ms, rw, rh);
                     if (bmp != null)
                     {
                         info.Image = bmp;
                         info.Dimensions = rw > 0
                             ? $"{rw} x {rh}"
                             : $"{bmp.PixelWidth} x {bmp.PixelHeight}";
-                        AddToCache(cacheKey, bmp, ms.Length);
+                        AddToCache(cacheKey, bmp, (long)bmp.PixelWidth * bmp.PixelHeight * 4);
                     }
                 }
                 if (info.Image != null && string.IsNullOrEmpty(info.Dimensions))
@@ -441,6 +479,7 @@ public class PreviewContentProvider
                 if (!File.Exists(tempPath))
                 {
                     entry.ExtractToFile(tempPath, overwrite: true);
+                    PruneTempDir(tempPath);
                 }
                 info.TempMediaPath = tempPath;
                 break;
@@ -503,8 +542,8 @@ public class PreviewContentProvider
         bmp.CacheOption = BitmapCacheOption.OnLoad;
         if (!_settings.UseHardwareAcceleration)
             bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-        int maxDim = Math.Max(_settings.ImageMaxWidth, _settings.ImageMaxHeight) * 2;
-        bmp.DecodePixelWidth = maxDim;
+        var (rw, rh) = GetActualImageSize(path);
+        ApplyDecodeSize(bmp, rw, rh);
         bmp.UriSource = new Uri(path, UriKind.Absolute);
         bmp.EndInit();
         bmp.Freeze();
@@ -514,15 +553,26 @@ public class PreviewContentProvider
         return bmp;
     }
 
-    private BitmapImage? DecodeImage(Stream stream)
+    /// <summary>
+    /// デコード解像度を指定する。従来どおり長辺を maxDim に合わせるが、縦長画像
+    /// （例: 1000x30000）で幅基準にすると高さが巨大になりメモリを食い潰すため、
+    /// 縦長のときは高さ基準にする。
+    /// </summary>
+    private void ApplyDecodeSize(BitmapImage bmp, int rw, int rh)
+    {
+        int maxDim = Math.Max(_settings.ImageMaxWidth, _settings.ImageMaxHeight) * 2;
+        if (rh > rw && rw > 0) bmp.DecodePixelHeight = maxDim;
+        else bmp.DecodePixelWidth = maxDim;
+    }
+
+    private BitmapImage? DecodeImage(Stream stream, int rw, int rh)
     {
         try
         {
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.CacheOption = BitmapCacheOption.OnLoad;
-            int maxDim = Math.Max(_settings.ImageMaxWidth, _settings.ImageMaxHeight) * 2;
-            bmp.DecodePixelWidth = maxDim;
+            ApplyDecodeSize(bmp, rw, rh);
             bmp.StreamSource = stream;
             bmp.EndInit();
             bmp.Freeze();
@@ -534,12 +584,15 @@ public class PreviewContentProvider
     // ── キャッシュ管理 ─────────────────────────────────────
     private bool TryGetCachedImage(string key, out BitmapImage image)
     {
-        if (_imageCache.TryGetValue(key, out var entry))
+        lock (_cacheLock)
         {
-            _lru.Remove(key);
-            _lru.AddFirst(key);
-            image = entry.Image;
-            return true;
+            if (_imageCache.TryGetValue(key, out var entry))
+            {
+                _lru.Remove(key);
+                _lru.AddFirst(key);
+                image = entry.Image;
+                return true;
+            }
         }
         image = null!;
         return false;
@@ -550,24 +603,27 @@ public class PreviewContentProvider
         long maxBytes = (long)_settings.ImageCacheMaxMiB * 1024 * 1024;
         if (sizeBytes > maxBytes) return;
 
-        if (_imageCache.ContainsKey(key))
+        lock (_cacheLock)
         {
-            _cacheBytes -= _imageCache[key].Size;
-            _lru.Remove(key);
-        }
-
-        _imageCache[key] = (image, sizeBytes);
-        _lru.AddFirst(key);
-        _cacheBytes += sizeBytes;
-
-        while (_cacheBytes > maxBytes && _lru.Count > 0)
-        {
-            var lastKey = _lru.Last!.Value;
-            _lru.RemoveLast();
-            if (_imageCache.TryGetValue(lastKey, out var old))
+            if (_imageCache.TryGetValue(key, out var existing))
             {
-                _cacheBytes -= old.Size;
-                _imageCache.Remove(lastKey);
+                _cacheBytes -= existing.Size;
+                _lru.Remove(key);
+            }
+
+            _imageCache[key] = (image, sizeBytes);
+            _lru.AddFirst(key);
+            _cacheBytes += sizeBytes;
+
+            while (_cacheBytes > maxBytes && _lru.Count > 0)
+            {
+                var lastKey = _lru.Last!.Value;
+                _lru.RemoveLast();
+                if (_imageCache.TryGetValue(lastKey, out var old))
+                {
+                    _cacheBytes -= old.Size;
+                    _imageCache.Remove(lastKey);
+                }
             }
         }
     }

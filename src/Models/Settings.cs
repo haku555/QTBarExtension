@@ -63,22 +63,49 @@ public static class SettingsStore
         Converters    = { new JsonStringEnumConverter() },
     };
 
-    public static AppSettings Load()
+    private static string BakPath => _path + ".bak";
+
+    private static AppSettings? TryRead(string path)
     {
         try
         {
-            if (File.Exists(_path))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_path), _opts)
-                       ?? CreateDefault();
+            if (File.Exists(path))
+                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), _opts);
         }
         catch { }
-        return CreateDefault();
+        return null;
+    }
+
+    public static AppSettings Load()
+    {
+        var s = TryRead(_path);
+        if (s != null) return s;
+
+        // 読み込めない場合（破損・書き込み途中のクラッシュ等）: 壊れたファイルを退避してバックアップから復元する。
+        // 退避せずに既定値で起動すると、次の保存で設定が上書きされ初期化されてしまう。
+        if (File.Exists(_path))
+        {
+            try { File.Move(_path, _path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss")); } catch { }
+        }
+        s = TryRead(BakPath);
+        return s ?? CreateDefault();
     }
 
     public static void Save(AppSettings s)
     {
         Directory.CreateDirectory(_dir);
-        File.WriteAllText(_path, JsonSerializer.Serialize(s, _opts));
+        string tmp = _path + ".tmp";
+        // 一時ファイルへ書いてから置き換える（書き込み中に落ちても settings.json が壊れない）
+        File.WriteAllText(tmp, JsonSerializer.Serialize(s, _opts));
+        if (File.Exists(_path))
+        {
+            try { File.Copy(_path, BakPath, overwrite: true); } catch { }
+            File.Move(tmp, _path, overwrite: true);
+        }
+        else
+        {
+            File.Move(tmp, _path);
+        }
     }
 
     public static void AddHistory(AppSettings s, string path)
