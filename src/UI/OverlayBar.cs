@@ -134,10 +134,26 @@ public class OverlayBar : Window
             VerticalScrollBarVisibility   = ScrollBarVisibility.Disabled,
             VerticalAlignment             = VerticalAlignment.Stretch,
         };
+        // ホイール上=左のタブへ、下=右のタブへ（端で停止、ループしない）
         tabScroll.PreviewMouseWheel += (_, e) =>
         {
-            tabScroll.ScrollToHorizontalOffset(tabScroll.HorizontalOffset - e.Delta * 0.5);
             e.Handled = true;
+            if (e.Delta == 0 || _tabs.Count == 0 || _isDragging) return;
+            int next = Math.Clamp(_activeIndex + (e.Delta > 0 ? -1 : 1), 0, _tabs.Count - 1);
+            if (next == _activeIndex) return;
+            SwitchTab(next);
+            // 再構築後、アクティブタブが見える位置までスクロール
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                foreach (var child in _tabStrip.Children)
+                {
+                    if (child is FrameworkElement fe && fe.Tag is int ti && ti == _activeIndex)
+                    {
+                        fe.BringIntoView();
+                        break;
+                    }
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
         };
         Grid.SetColumn(tabScroll, 0);
 
@@ -946,6 +962,7 @@ public class OverlayBar : Window
             Cursor          = Cursors.Hand,
             ToolTip         = tab.LocalPath,
             Opacity         = 1.0,
+            Tag             = index,
         };
 
         // アクセントカラー: グループ色があればそれを、なければWindowsブルー

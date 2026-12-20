@@ -123,7 +123,7 @@ public partial class App : Application
         {
             if (_settingsWindow.WindowState == WindowState.Minimized)
                 _settingsWindow.WindowState = WindowState.Normal;
-            _settingsWindow.Activate();
+            BringToFront(_settingsWindow);
             return;
         }
 
@@ -142,6 +142,17 @@ public partial class App : Application
         win.Closed   += (_, _) => { if (_settingsWindow == win) _settingsWindow = null; };
         win.Reopened += next => TrackSettingsWindow(next);
         win.Show();
+        BringToFront(win);
+    }
+
+    /// <summary>ウィンドウを最前面に出してアクティブ化する（Explorerの背面に隠れないように）。</summary>
+    private static void BringToFront(Window win)
+    {
+        // 一瞬Topmostにして全ウィンドウの前へ出し、その後解除する
+        win.Topmost = true;
+        win.Activate();
+        win.Topmost = false;
+        win.Focus();
     }
 
     private void SetupTrayIcon()
