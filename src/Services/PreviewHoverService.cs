@@ -179,8 +179,22 @@ public class PreviewHoverService : IDisposable
             IntPtr fgWnd = GetForegroundWindow();
             if (fgWnd != IntPtr.Zero && !IsAllowedForeground(fgWnd))
             {
-                HidePopupImmediate();
-                return;
+                // 「非アクティブでも表示する」が有効なとき、他アプリが前面でも
+                // カーソル下がExplorer/デスクトップ自身なら閉じない。
+                // （閉じると、表示→即閉じ→再表示の繰り返しでチラつく）
+                bool keep = false;
+                if (_settings.Preview.ShowWhenInactive)
+                {
+                    var cur = new NativeMethods.POINT { X = _lastPtX, Y = _lastPtY };
+                    IntPtr under = NativeMethodsExtra.WindowFromPoint(cur);
+                    IntPtr root  = under == IntPtr.Zero ? IntPtr.Zero : GetAncestorHwnd(under, 2 /*GA_ROOT*/);
+                    keep = root != IntPtr.Zero && IsAllowedForeground(root);
+                }
+                if (!keep)
+                {
+                    HidePopupImmediate();
+                    return;
+                }
             }
         }
 
@@ -730,6 +744,9 @@ public class PreviewHoverService : IDisposable
 
         return false;
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetAncestor")]
+    private static extern IntPtr GetAncestorHwnd(IntPtr hwnd, uint flags);
 
     private static string GetClassNameStr(IntPtr hwnd)
     {

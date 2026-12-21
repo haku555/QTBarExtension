@@ -460,11 +460,36 @@ public class SubFolderMenuWindow : Window
 
     public void ShowAt(double screenX, double screenY)
     {
-        var screen = SystemParameters.WorkArea;
-        Left = screenX; Top = screenY;
-        Show(); UpdateLayout();
-        if (Left + ActualWidth  > screen.Right)  Left = screen.Right  - ActualWidth  - 4;
-        if (Top  + ActualHeight > screen.Bottom) Top  = Math.Max(screen.Top, screen.Bottom - ActualHeight);
+        // screenX/Y は物理ピクセルのスクリーン座標。
+        // アンカー位置があるモニターの作業領域でクランプする（サブディスプレイ対応）。
+        // SystemParameters.WorkArea はプライマリ限定のため使わない。
+        int ax = (int)Math.Round(screenX), ay = (int)Math.Round(screenY);
+        if (!IsVisible) Show();
+        UpdateLayout();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        const uint F = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+
+        // 1回目: アンカー位置へ移動（DPIが違うモニターならここでサイズが確定する）
+        SetWindowPos(hwnd, IntPtr.Zero, ax, ay, 0, 0, F);
+
+        var mi = new NativeMethodsExtra.MONITORINFO
+        {
+            cbSize = (uint)Marshal.SizeOf<NativeMethodsExtra.MONITORINFO>()
+        };
+        var hMon = NativeMethodsExtra.MonitorFromPoint(
+            new POINT { X = ax, Y = ay }, NativeMethodsExtra.MONITOR_DEFAULTTONEAREST);
+        if (hMon == IntPtr.Zero || !NativeMethodsExtra.GetMonitorInfo(hMon, ref mi)) return;
+
+        if (!GetWindowRect(hwnd, out var r)) return;
+        int w = r.Right - r.Left, h = r.Bottom - r.Top;
+        int x = ax, y = ay;
+        var wa = mi.rcWork;
+        if (x + w > wa.Right)  x = wa.Right - w - 4;
+        if (y + h > wa.Bottom) y = Math.Max(wa.Top, wa.Bottom - h);
+        if (x < wa.Left) x = wa.Left;
+        if (y < wa.Top)  y = wa.Top;
+        if (x != ax || y != ay)
+            SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, F);
     }
 
     public void CloseAll()

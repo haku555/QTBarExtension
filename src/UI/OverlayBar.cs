@@ -1273,7 +1273,7 @@ public class OverlayBar : Window
                 _activeIndex = Math.Min(_activeIndex, _tabs.Count - 1);
                 Navigate(_tabs[_activeIndex].LocalPath);
                 RebuildTabStrip();
-                try { System.Diagnostics.Process.Start("explorer.exe", "\"" + local + "\""); } catch { }
+                ExplorerLauncher.OpenFolderInFront(local);
             }
             // タブ1枚のBar外ドロップは何もしない（消えてしまうので）
         }
@@ -1577,7 +1577,7 @@ public class OverlayBar : Window
         _dragSourceIndex = -1;
         Navigate(_tabs[_activeIndex].LocalPath);
         RebuildTabStrip();
-        try { System.Diagnostics.Process.Start("explorer.exe", "\"" + path + "\""); } catch { }
+        ExplorerLauncher.OpenFolderInFront(path);
         _onTabDetached(path);
     }
 
@@ -1657,10 +1657,20 @@ public class OverlayBar : Window
         RebuildTabStrip();
     }
 
+    /// <summary>テーマ適用済みのメニューを作る。バー外クリックでも閉じる。</summary>
+    private ContextMenu CreateMenu()
+    {
+        var menu = MenuTheme.Create(IsDark);
+        var watcher = new OutsideClickWatcher(() => menu.IsOpen = false);
+        menu.Opened += (_, _) => watcher.Start();
+        menu.Closed += (_, _) => watcher.Stop();
+        return menu;
+    }
+
     // ── バー空白右クリック ────────────────────────────────────────
     private void ShowBarContextMenu()
     {
-        var menu = new ContextMenu();
+        var menu = CreateMenu();
         void Add(string h, Action a)
         { var i = new MenuItem { Header = h }; i.Click += (_, _) => a(); menu.Items.Add(i); }
 
@@ -1738,7 +1748,7 @@ public class OverlayBar : Window
     {
         if (index < 0 || index >= _tabs.Count) return;
         var tab  = _tabs[index];
-        var menu = new ContextMenu();
+        var menu = CreateMenu();
         void Add(string h, Action a, bool en = true)
         { var i = new MenuItem { Header = h, IsEnabled = en }; i.Click += (_, _) => a(); menu.Items.Add(i); }
 
@@ -1757,7 +1767,7 @@ public class OverlayBar : Window
         Add("パスをコピー", () => { try { Clipboard.SetText(tab.LocalPath); } catch { } });
         Add("新しいウィンドウで開く", () =>
         {
-            try { System.Diagnostics.Process.Start("explorer.exe", "\"" + tab.LocalPath + "\""); } catch { }
+            ExplorerLauncher.OpenFolderInFront(tab.LocalPath);
         });
         Add("このタブを分離して新ウィンドウに", () => DetachTab(index),
             _tabs.Count > 1 && !tab.Locked);
@@ -1845,6 +1855,9 @@ public class OverlayBar : Window
             Effect = new System.Windows.Media.Effects.DropShadowEffect
             { BlurRadius = 8, ShadowDepth = 2, Opacity = 0.3, Color = Colors.Black },
         };
+        var popupWatcher = new OutsideClickWatcher(() => popup.IsOpen = false);
+        popup.Opened += (_, _) => popupWatcher.Start();
+        popup.Closed += (_, _) => popupWatcher.Stop();
         popup.IsOpen = true;
     }
 
@@ -1874,7 +1887,7 @@ public class OverlayBar : Window
     // ── 履歴 ─────────────────────────────────────────────────────
     private void ShowHistory()
     {
-        var menu = new ContextMenu();
+        var menu = CreateMenu();
         foreach (var h in _settings.History.Take(40))
         {
             var entry = h;
@@ -1890,7 +1903,7 @@ public class OverlayBar : Window
     // ── メインメニュー ────────────────────────────────────────────
     private void ShowMenu()
     {
-        var menu = new ContextMenu();
+        var menu = CreateMenu();
         void Add(string h, Action a)
         { var i = new MenuItem { Header = h }; i.Click += (_, _) => a(); menu.Items.Add(i); }
 

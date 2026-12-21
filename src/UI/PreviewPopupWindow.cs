@@ -490,6 +490,16 @@ public class PreviewPopupWindow : Window
 
     private void OnWindowKeyDown(object sender, KeyEventArgs e)
     {
+        // テキストプレビュー: フォーカスがTextBox以外にあってもCtrl+Aで本文を全選択
+        if (e.Key == Key.A && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control
+            && _textBox != null && _mediaHost.Content == _textBox
+            && !ReferenceEquals(Keyboard.FocusedElement, _infoText))
+        {
+            _textBox.Focus();
+            _textBox.SelectAll();
+            e.Handled = true;
+            return;
+        }
         if (_folderItems == null || _folderItems.Count == 0) return;
         if (e.Key == Key.Left)  { Navigate(-1); e.Handled = true; }
         if (e.Key == Key.Right) { Navigate(+1); e.Handled = true; }
@@ -635,9 +645,14 @@ public class PreviewPopupWindow : Window
     private void PlaceContent(UIElement content, double screenX, double screenY)
     {
         _mediaHost.Content = content;
-        Left = screenX;
-        Top  = screenY;
-        if (!IsVisible) Show();
+        // 初回表示は画面外(-32000)で行い、サイズ確定後に最終位置へ1回だけ移動する。
+        // 要求位置(右下など)へ先に出してから内側へ補正すると、補正前の位置が一瞬見えてチラつく。
+        // 表示中の場合も Left/Top を先に要求位置へ動かさず、最終位置のみ設定する。
+        if (!IsVisible)
+        {
+            Left = -32000; Top = -32000;
+            Show();
+        }
         UpdateLayout();
         ClampToWorkArea(screenX, screenY);
     }
@@ -645,27 +660,30 @@ public class PreviewPopupWindow : Window
     private void ClampToWorkArea(double screenX, double screenY)
     {
         double w = ActualWidth, h = ActualHeight;
-        if (w <= 0 || h <= 0) return;
+        double left = screenX, top = screenY;
         try
         {
-            var pt = new NativeMethods.POINT { X = (int)screenX, Y = (int)screenY };
-            IntPtr hMon = NativeMethodsExtra.MonitorFromPoint(pt, NativeMethodsExtra.MONITOR_DEFAULTTONEAREST);
-            if (hMon == IntPtr.Zero) return;
-            var mi = new NativeMethodsExtra.MONITORINFO
+            if (w > 0 && h > 0)
             {
-                cbSize = (uint)Marshal.SizeOf<NativeMethodsExtra.MONITORINFO>()
-            };
-            if (!NativeMethodsExtra.GetMonitorInfo(hMon, ref mi)) return;
-            double left = screenX, top = screenY;
-            const int margin = 4;
-            if (left + w > mi.rcWork.Right)  left = mi.rcWork.Right  - w - margin;
-            if (top  + h > mi.rcWork.Bottom) top  = mi.rcWork.Bottom - h - margin;
-            if (left < mi.rcWork.Left) left = mi.rcWork.Left + margin;
-            if (top  < mi.rcWork.Top)  top  = mi.rcWork.Top  + margin;
-            if (Math.Abs(left - Left) > 0.5) Left = left;
-            if (Math.Abs(top  - Top)  > 0.5) Top  = top;
+                var pt = new NativeMethods.POINT { X = (int)screenX, Y = (int)screenY };
+                IntPtr hMon = NativeMethodsExtra.MonitorFromPoint(pt, NativeMethodsExtra.MONITOR_DEFAULTTONEAREST);
+                var mi = new NativeMethodsExtra.MONITORINFO
+                {
+                    cbSize = (uint)Marshal.SizeOf<NativeMethodsExtra.MONITORINFO>()
+                };
+                if (hMon != IntPtr.Zero && NativeMethodsExtra.GetMonitorInfo(hMon, ref mi))
+                {
+                    const int margin = 4;
+                    if (left + w > mi.rcWork.Right)  left = mi.rcWork.Right  - w - margin;
+                    if (top  + h > mi.rcWork.Bottom) top  = mi.rcWork.Bottom - h - margin;
+                    if (left < mi.rcWork.Left) left = mi.rcWork.Left + margin;
+                    if (top  < mi.rcWork.Top)  top  = mi.rcWork.Top  + margin;
+                }
+            }
         }
         catch { }
+        if (Math.Abs(left - Left) > 0.5) Left = left;
+        if (Math.Abs(top  - Top)  > 0.5) Top  = top;
     }
 
     private void OnPlayBtnClick(object sender, RoutedEventArgs e)
@@ -1194,8 +1212,57 @@ public class PreviewPopupWindow : Window
         // ここでは e.Handled を false のまま TextBox 内部のヒットテストに委ねる。
         tb.PreviewMouseDown += (_, _) => { /* WndProc側で処理 */ };
 
+        // 非アクティブウィンドウ（WS_EX_NOACTIVATE）でも選択範囲をハイライト表示する
+        tb.IsInactiveSelectionHighlightEnabled = true;
+
+        // Ctrl+A で全選択（フォーカス状態に左右されないよう TextBox 側でも明示処理）
+        tb.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.A && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                tb.SelectAll();
+                e.Handled = true;
+            }
+        };
+
+        // 右クリックメニュー: 選択の有無に関わらず常に開く
+        tb.ContextMenuOpening += (_, e) => e.Handled = true;   // 標準メニューは使わない
+        tb.PreviewMouseRightButtonUp += (_, e) =>
+        {
+            ShowTextContextMenu(tb);
+            e.Handled = true;
+        };
+
         _textBox = tb;
         return tb;
+    }
+
+    private void ShowTextContextMenu(TextBox tb)
+    {
+        var menu = MenuTheme.Create(IsDark);
+        void Add(string header, Action action, bool enabled = true)
+        {
+            var item = new MenuItem { Header = header, IsEnabled = enabled };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+
+        Add("コピー", () => { try { tb.Copy(); } catch { } }, tb.SelectionLength > 0);
+        Add("全選択してコピー", () =>
+        {
+            try { tb.SelectAll(); tb.Copy(); } catch { }
+        }, tb.Text.Length > 0);
+        menu.Items.Add(new Separator());
+        Add("全選択", () => tb.SelectAll(), tb.Text.Length > 0);
+
+        // バー外クリックでも閉じる（WS_EX_NOACTIVATE のため標準の自動クローズが効かない）
+        var watcher = new OutsideClickWatcher(() => menu.IsOpen = false);
+        menu.Opened += (_, _) => watcher.Start();
+        menu.Closed += (_, _) => watcher.Stop();
+
+        menu.PlacementTarget = tb;
+        menu.Placement       = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        menu.IsOpen          = true;
     }
 
     private UIElement MakeErrorBox(string msg)
