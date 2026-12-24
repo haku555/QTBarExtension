@@ -133,6 +133,8 @@ public class GroupEditDialog : Window
         SetPos(btns, 4, 0, 2);
 
         Content = grid;
+        if (SettingsTheme.Current is { } settings)
+            SettingsTheme.Apply(this, SettingsTheme.IsDark(settings));
     }
 
     private void UpdatePreview()

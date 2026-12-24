@@ -39,6 +39,7 @@ public static class ShellHelper
                     if (hwnd == IntPtr.Zero) continue;
                     string url = "";
                     try { url = (string?)win.LocationURL ?? ""; } catch { }
+                    if (url.Length == 0) url = GetVirtualLocation((object)win);
                     result.Add(new ExplorerTab(hwnd, url));
                 }
                 catch { }
@@ -51,6 +52,29 @@ public static class ShellHelper
             try { if (shellObj != null) Marshal.ReleaseComObject(shellObj); } catch { }
         }
         return result;
+    }
+
+    /// <summary>ホームやPCなど、ファイルパスを持たない場所かどうか。</summary>
+    public static bool IsVirtual(string path) =>
+        path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// ホームやPCは LocationURL が空になるため、"shell:::{GUID}" 形式で表す。
+    /// 表示名はこの時点でしか簡単に取れないので、名前キャッシュに登録する。
+    /// </summary>
+    private static string GetVirtualLocation(object window)
+    {
+        try
+        {
+            dynamic win  = window;
+            dynamic self = win.Document.Folder.Self;
+            string path = (string?)self.Path ?? "";
+            if (!path.StartsWith("::", StringComparison.Ordinal)) return "";
+            string url = "shell:" + path;
+            _nameCache[url] = (string?)self.Name ?? path;
+            return url;
+        }
+        catch { return ""; }
     }
 
     public static bool NavigateTo(IntPtr explorerHwnd, string localPath)
@@ -110,6 +134,23 @@ public static class ShellHelper
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _nameCache
         = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>再起動直後など、名前がまだ記録されていない仮想フォルダの表示名。</summary>
+    private static string GetVirtualName(string url)
+    {
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("Shell.Application");
+            if (shellType != null)
+            {
+                dynamic shell = Activator.CreateInstance(shellType)!;
+                string? name = (string?)shell.NameSpace(url).Self.Name;
+                if (!string.IsNullOrEmpty(name)) return _nameCache[url] = name;
+            }
+        }
+        catch { }
+        return "フォルダ";
+    }
+
     public static string GetDisplayName(string pathOrUrl)
     {
         string local = UrlToLocalPath(pathOrUrl);
@@ -117,6 +158,7 @@ public static class ShellHelper
 
         // Explorerと同じ表示名（「Documents」→「ドキュメント」、ドライブ名など）を使う
         if (_nameCache.TryGetValue(local, out var cached)) return cached;
+        if (IsVirtual(local)) return GetVirtualName(local);
         string name = "";
         try
         {

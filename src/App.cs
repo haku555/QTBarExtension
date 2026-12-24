@@ -25,6 +25,9 @@ public partial class App : Application
     private PreviewHoverService?  _previewService;
     // サブフォルダメニュー
     private SubFolderMenuService? _subFolderMenuService;
+    // Explorer異常終了時のタブ復元
+    private TabRecovery?     _recovery;
+    private DispatcherTimer? _windowCheckTimer;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -34,6 +37,9 @@ public partial class App : Application
         SessionEnding += (_, _) => _sessionEnding = true;
 
         _settings = SettingsStore.Load();
+        SettingsTheme.Current = _settings;
+        _recovery = new TabRecovery(_settings, SaveSettings,
+            msg => _trayIcon?.ShowBalloonTip(4000, "QTBarExtension", msg, System.Windows.Forms.ToolTipIcon.Info));
         SetupTrayIcon();
 
         _watcher = new ExplorerWatcher();
@@ -49,6 +55,19 @@ public partial class App : Application
 
         foreach (var (_, info) in _watcher.Windows)
             Dispatcher.InvokeAsync(() => EnsureBar(info));
+
+        // Explorerが落ちると破棄イベントが届かないことがあるため、定期的にも確認する
+        _windowCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _windowCheckTimer.Tick += (_, _) =>
+        {
+            foreach (var hwnd in new List<IntPtr>(_bars.Keys))
+            {
+                if (NativeMethods.IsWindow(hwnd)) continue;
+                _watcher?.Forget(hwnd);
+                OnClosed(hwnd);
+            }
+        };
+        _windowCheckTimer.Start();
 
         // フォルダビュー拡張機能の開始
         _viewEnhancer = new ExplorerViewEnhancer(_settings);
@@ -72,6 +91,8 @@ public partial class App : Application
                 existing.RefreshTabBarVisibility();
             return;
         }
+        if (!NativeMethods.IsWindow(info.MainHwnd)) return;
+        _recovery?.Track(info.MainHwnd);
         var bar = new OverlayBar(info, _settings, SaveSettings, _ => { });
         _bars[info.MainHwnd] = bar;
         if (_subFolderMenuService != null)
@@ -106,9 +127,11 @@ public partial class App : Application
     {
         if (!_bars.TryGetValue(hwnd, out var bar)) return;
         _bars.Remove(hwnd);
-        // ユーザーがExplorerを閉じた場合のみタブ状態を破棄（ログオフ/シャットダウン時は残す）
-        if (!_sessionEnding) bar.ForgetSession();
-        bar.Close();
+        // ログオフ/シャットダウン時はタブ状態を残す。それ以外は「閉じた」か「異常終了」かを判定する
+        if (!_sessionEnding) _ = _recovery?.OnWindowGoneAsync(hwnd);
+        // Explorerごと破棄されたバーは Close が失敗することがある
+        try { bar.Close(); }
+        catch (Exception ex) { CrashLogger.Write("OverlayBar.Close", ex); }
     }
 
     private void SaveSettings() => SettingsStore.Save(_settings);
@@ -196,10 +219,40 @@ public partial class App : Application
             }
         };
 
+        var restoreMenu = new System.Windows.Forms.ToolStripMenuItem("閉じた/消えたタブを復元");
+        restoreMenu.DropDownItems.Add("（なし）"); // サブメニューの矢印を出すための仮項目
+        restoreMenu.DropDownOpening += (_, _) =>
+        {
+            restoreMenu.DropDownItems.Clear();
+            foreach (var w in _settings.ClosedWindows)
+            {
+                var entry = w;
+                var item  = new System.Windows.Forms.ToolStripMenuItem(TabRecovery.Describe(entry));
+                item.Click += (_, _) => Dispatcher.InvokeAsync(() => _recovery?.Restore(entry));
+                restoreMenu.DropDownItems.Add(item);
+            }
+            if (restoreMenu.DropDownItems.Count == 0)
+                restoreMenu.DropDownItems.Add(new System.Windows.Forms.ToolStripMenuItem("（なし）") { Enabled = false });
+        };
+
+        var autoRestoreItem = new System.Windows.Forms.ToolStripMenuItem("Explorer異常終了時にタブを自動復元")
+        {
+            CheckOnClick = true,
+            Checked      = _settings.AutoRestoreAfterCrash,
+        };
+        autoRestoreItem.Click += (_, _) =>
+        {
+            _settings.AutoRestoreAfterCrash = autoRestoreItem.Checked;
+            SaveSettings();
+        };
+
         var exitItem = new System.Windows.Forms.ToolStripMenuItem("終了");
         exitItem.Click += (_, _) => Dispatcher.InvokeAsync(Shutdown);
 
         menu.Items.Add(settingsItem);
+        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        menu.Items.Add(restoreMenu);
+        menu.Items.Add(autoRestoreItem);
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add(shortcutItem);
         menu.Items.Add(_autoStartItem);
@@ -319,6 +372,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _windowCheckTimer?.Stop();
         _subFolderMenuService?.Dispose();
         _previewService?.Dispose();
         _viewEnhancer?.Dispose();

@@ -227,6 +227,8 @@ public class OverlayBar : Window
         int insertAt = (_dropTargetIndex == CloneZoneIndex || _dropTargetIndex < 0)
             ? _tabs.Count  // 末尾に追加
             : _dropTargetIndex;
+        // 幅の記録には＋ボタンも含まれるため、タブ数+1になることがある
+        insertAt = Math.Clamp(insertAt, 0, _tabs.Count);
 
         // フォルダドラッグ状態をリセット（先にリセットしてRebuildのループを防ぐ）
         _dropTargetIndex         = -1;
@@ -688,7 +690,7 @@ public class OverlayBar : Window
         if (_activeIndex < _tabs.Count && _tabs[_activeIndex].Url != currentUrl)
         {
             _tabs[_activeIndex].Url = currentUrl;
-            SettingsStore.AddHistory(_settings, currentUrl);
+            if (!ShellHelper.IsVirtual(currentUrl)) SettingsStore.AddHistory(_settings, currentUrl);
             _saveSettings();
             RebuildTabStrip();
         }
@@ -740,8 +742,14 @@ public class OverlayBar : Window
     private bool TryRestoreSession(string currentUrl)
     {
         long me = _explorer.MainHwnd.ToInt64();
-        var hit = _settings.Session.FirstOrDefault(w => w.Hwnd == me && w.Tabs.Count > 0)
+        // 異常終了からの開き直し待ちを最優先（アクティブタブ一致 → いずれかのタブ一致）
+        var recovered = _settings.Recovery.FirstOrDefault(w => w.ActiveIndex >= 0 && w.ActiveIndex < w.Tabs.Count
+                            && SamePath(w.Tabs[w.ActiveIndex].Path, currentUrl))
+                     ?? _settings.Recovery.FirstOrDefault(w => w.Tabs.Any(t => SamePath(t.Path, currentUrl)));
+        var hit = recovered
+               ?? _settings.Session.FirstOrDefault(w => w.Hwnd == me && w.Tabs.Count > 0)
                ?? _settings.Session.FirstOrDefault(w => w.Tabs.Count > 0
+                    && !ShellHelper.IsVirtual(currentUrl)
                     && !IsOtherLiveExplorer(w.Hwnd)
                     && w.Tabs.Any(t => SamePath(t.Path, currentUrl)));
         if (hit == null) return false;
@@ -749,7 +757,10 @@ public class OverlayBar : Window
         foreach (var t in hit.Tabs)
             _tabs.Add(new TabData(t.Path) { Label = t.Label, Locked = t.Locked });
 
-        int idx = _tabs.FindIndex(t => SamePath(t.Url, currentUrl));
+        int idx = hit.ActiveIndex >= 0 && hit.ActiveIndex < _tabs.Count
+                  && SamePath(_tabs[hit.ActiveIndex].Url, currentUrl)
+            ? hit.ActiveIndex
+            : _tabs.FindIndex(t => SamePath(t.Url, currentUrl));
         if (idx < 0)
         {
             idx = Math.Clamp(hit.ActiveIndex, 0, _tabs.Count - 1);
@@ -757,6 +768,7 @@ public class OverlayBar : Window
         }
         _activeIndex = idx;
         hit.Hwnd = me; // このウィンドウが使用済みであることを記録
+        if (recovered != null) _settings.Recovery.Remove(recovered);
         return true;
     }
 
@@ -789,6 +801,8 @@ public class OverlayBar : Window
     // ── タブUI ───────────────────────────────────────────────────
     public void RebuildTabStrip()
     {
+        // 必ずどれか1つのタブがアクティブになるようにする
+        if (_tabs.Count > 0) _activeIndex = Math.Clamp(_activeIndex, 0, _tabs.Count - 1);
         PersistSession();
         _tabStrip.Children.Clear();
         // タブ列右端をリセット（どちらのドラッグ中でもないときは再計算後に更新）
@@ -1247,16 +1261,15 @@ public class OverlayBar : Window
         if (!isDetach && target != this)
         {
             // ── 別のExplorerのBarへタブ移動 ──────────────────────
-            _tabs.RemoveAt(idx);
-            if (_tabs.Count == 0)
+            if (_tabs.Count == 1)
             {
                 // 最後のタブ → 自分のExplorerを閉じる
+                _tabs.Clear();
                 PostMessage(_explorer.MainHwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
             }
             else
             {
-                _activeIndex = Math.Min(_activeIndex, _tabs.Count - 1);
-                Navigate(_tabs[_activeIndex].LocalPath);
+                RemoveTabKeepingSelection(idx);
                 RebuildTabStrip();
             }
             // クロスBarドロップ: インジケーターが示す位置に挿入
@@ -1269,9 +1282,7 @@ public class OverlayBar : Window
             bool isLastTab = _tabs.Count == 1;
             if (!isLastTab)
             {
-                _tabs.RemoveAt(idx);
-                _activeIndex = Math.Min(_activeIndex, _tabs.Count - 1);
-                Navigate(_tabs[_activeIndex].LocalPath);
+                RemoveTabKeepingSelection(idx);
                 RebuildTabStrip();
                 ExplorerLauncher.OpenFolderInFront(local);
             }
@@ -1571,11 +1582,9 @@ public class OverlayBar : Window
     {
         if (index < 0 || index >= _tabs.Count || _tabs.Count <= 1) return;
         string path = _tabs[index].LocalPath;
-        _tabs.RemoveAt(index);
-        _activeIndex = Math.Min(_activeIndex, _tabs.Count - 1);
         _isDragging      = false;
         _dragSourceIndex = -1;
-        Navigate(_tabs[_activeIndex].LocalPath);
+        RemoveTabKeepingSelection(index);
         RebuildTabStrip();
         ExplorerLauncher.OpenFolderInFront(path);
         _onTabDetached(path);
@@ -1599,10 +1608,21 @@ public class OverlayBar : Window
             PostMessage(_explorer.MainHwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
             return;
         }
-        _tabs.RemoveAt(index);
-        _activeIndex = Math.Min(_activeIndex, _tabs.Count - 1);
-        Navigate(_tabs[_activeIndex].LocalPath);
+        RemoveTabKeepingSelection(index);
         RebuildTabStrip();
+    }
+
+    /// <summary>
+    /// タブを取り除き、選択中だったタブはそのまま選択し続ける。
+    /// 選択中のタブ自体を取り除いた場合だけ、隣のタブへ移動する（2タブ以上で呼ぶこと）。
+    /// </summary>
+    private void RemoveTabKeepingSelection(int index)
+    {
+        bool wasActive = index == _activeIndex;
+        _tabs.RemoveAt(index);
+        if (index < _activeIndex) _activeIndex--;
+        _activeIndex = Math.Clamp(_activeIndex, 0, _tabs.Count - 1);
+        if (wasActive) Navigate(_tabs[_activeIndex].LocalPath);
     }
 
     private void DuplicateCurrentTab()
@@ -1618,6 +1638,7 @@ public class OverlayBar : Window
     public void AddTab(string pathOrUrl, bool switchTo = true)
     {
         string url   = pathOrUrl.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+                       || ShellHelper.IsVirtual(pathOrUrl)
             ? pathOrUrl : "file:///" + pathOrUrl.Replace('\\', '/');
         string local = ShellHelper.UrlToLocalPath(url);
         int exist = _tabs.FindIndex(t =>
@@ -1635,6 +1656,7 @@ public class OverlayBar : Window
     public void AddTabAt(string pathOrUrl, int insertAt, bool switchTo = true)
     {
         string url   = pathOrUrl.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+                       || ShellHelper.IsVirtual(pathOrUrl)
             ? pathOrUrl : "file:///" + pathOrUrl.Replace('\\', '/');
         string local = ShellHelper.UrlToLocalPath(url);
         // クロスBarドロップ時は重複チェックをスキップして強制挿入する
@@ -1647,7 +1669,8 @@ public class OverlayBar : Window
         _crossBarStripRight = 0;
 
         // 有効なインデックスに補正
-        int idx = (insertAt >= 0 && insertAt <= _tabs.Count) ? insertAt : _activeIndex + 1;
+        // ＋ボタン上に落とすとタブ数+1になることがあるので末尾に丸める
+        int idx = insertAt >= 0 ? Math.Min(insertAt, _tabs.Count) : _activeIndex + 1;
         _tabs.Insert(idx, new TabData(url));
         if (switchTo)
         {
@@ -1781,7 +1804,8 @@ public class OverlayBar : Window
         Add("右側のタブをすべて閉じる", () =>
         {
             while (_tabs.Count > index + 1) _tabs.RemoveAt(index + 1);
-            _activeIndex = Math.Min(_activeIndex, _tabs.Count - 1);
+            // 選択中のタブが消えた場合は、残った右端のタブへ移動する
+            if (_activeIndex > index) { _activeIndex = index; Navigate(_tabs[index].LocalPath); }
             RebuildTabStrip();
         });
         menu.Items.Add(new Separator());
@@ -1926,8 +1950,11 @@ public class OverlayBar : Window
     // ── ナビゲーション ────────────────────────────────────────────
     private void Navigate(string localPath)
     {
-        if (string.IsNullOrEmpty(localPath) || !Directory.Exists(localPath)) return;
+        if (string.IsNullOrEmpty(localPath)) return;
+        bool isVirtual = ShellHelper.IsVirtual(localPath);
+        if (!isVirtual && !Directory.Exists(localPath)) return;
         ShellHelper.NavigateTo(_explorer.MainHwnd, localPath);
+        if (isVirtual) return; // ホームなどは履歴に残さない
         SettingsStore.AddHistory(_settings, localPath);
         _saveSettings();
     }

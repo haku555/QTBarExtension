@@ -19,6 +19,8 @@ public class SessionWindow
     public long           Hwnd        { get; set; }
     public int            ActiveIndex { get; set; }
     public List<TabEntry> Tabs        { get; set; } = [];
+    public DateTime       ClosedAt    { get; set; }
+    public bool           Crashed     { get; set; }
 }
 
 public class TabGroup
@@ -42,6 +44,12 @@ public class AppSettings
     public List<HistoryItem> History          { get; set; } = [];
     // 前回のタブ状態（アプリ再起動時にタブを1つへ戻さず復元するため）
     public List<SessionWindow> Session        { get; set; } = [];
+    // Explorerの異常終了で消え、開き直し待ちのタブ状態
+    public List<SessionWindow> Recovery       { get; set; } = [];
+    // 最近閉じた/消えたウィンドウ（トレイメニューから手動復元）
+    public List<SessionWindow> ClosedWindows  { get; set; } = [];
+    // Explorerの異常終了・再起動後にウィンドウとタブを自動で開き直す
+    public bool              AutoRestoreAfterCrash { get; set; } = true;
     public int               MaxHistory       { get; set; } = 200;
     // 注意：自動起動の実際の有効/無効はレジストリ（Core.StartupRegistration）が正であり、
     // このフラグはUIから参照/更新されない。settings.jsonの後方互換性のためフィールドのみ残置。

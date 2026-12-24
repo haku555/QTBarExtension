@@ -39,6 +39,7 @@ public class SettingsWindow : Window
         tab.Items.Add(MakePreviewWindowTab());
         tab.Items.Add(MakeAboutTab());
         Content = tab;
+        SettingsTheme.Apply(this, SettingsTheme.IsDark(_settings));
     }
 
     /// <summary>
@@ -98,7 +99,8 @@ public class SettingsWindow : Window
                 }
             };
 
-            var delBtn = new Button { Content = "削除", Width = 50, Margin = new Thickness(4, 0, 0, 0), Foreground = Brushes.DarkRed };
+            var delBtn = new Button { Content = "削除", Width = 50, Margin = new Thickness(4, 0, 0, 0) };
+            delBtn.SetResourceReference(Control.ForegroundProperty, "DangerBrush");
             delBtn.Click += (_, _) =>
             {
                 if (MessageBox.Show($"グループ「{g.Name}」を削除しますか？", "確認",
@@ -216,14 +218,15 @@ public class SettingsWindow : Window
         {
             string name = Path.GetFileName(
                 Uri.UnescapeDataString(h.Path.Replace("file:///", "").Replace('/', '\\')));
-            panel.Children.Add(new TextBlock
+            var line = new TextBlock
             {
                 Text       = $"{(string.IsNullOrEmpty(name) ? h.Path : name)}  ({h.VisitedAt:MM/dd HH:mm})",
-                Foreground = Brushes.DimGray,
                 FontSize   = 11,
                 Margin     = new Thickness(0, 1, 0, 1),
                 ToolTip    = h.Path,
-            });
+            };
+            line.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            panel.Children.Add(line);
         }
 
         item.Content = new ScrollViewer
@@ -298,6 +301,7 @@ public class SettingsWindow : Window
                 _ => "system",
             };
             _save(); _refresh();
+            SettingsTheme.Apply(this, SettingsTheme.IsDark(_settings));
         };
         themeRow.Children.Add(themeBox);
 

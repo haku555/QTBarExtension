@@ -254,6 +254,12 @@ public class ExplorerWatcher : IDisposable
         Hook(EVENT_SYSTEM_MINIMIZESTART,  EVENT_SYSTEM_MINIMIZEEND);
     }
 
+    /// <summary>破棄イベントが届かずに消えたウィンドウを監視対象から外す。</summary>
+    public void Forget(IntPtr hwnd)
+    {
+        lock (_lock) { _windows.Remove(hwnd); }
+    }
+
     private ExplorerWindowInfo Register(IntPtr hwnd)
     {
         lock (_lock)
