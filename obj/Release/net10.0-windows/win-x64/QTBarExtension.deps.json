@@ -7,7 +7,7 @@
   "targets": {
     ".NETCoreApp,Version=v10.0": {},
     ".NETCoreApp,Version=v10.0/win-x64": {
-      "QTBarExtension/1.4.0": {
+      "QTBarExtension/1.4.1": {
         "dependencies": {
           "SharpCompress": "0.48.0",
           "runtimepack.Microsoft.NETCore.App.Runtime.win-x64": "10.0.11",
@@ -961,7 +961,7 @@
     }
   },
   "libraries": {
-    "QTBarExtension/1.4.0": {
+    "QTBarExtension/1.4.1": {
       "type": "project",
       "serviceable": false,
       "sha512": ""
