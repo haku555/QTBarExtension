@@ -742,8 +742,14 @@ public class OverlayBar : Window
     private bool TryRestoreSession(string currentUrl)
     {
         long me = _explorer.MainHwnd.ToInt64();
-        // 異常終了からの開き直し待ちを最優先（アクティブタブ一致 → いずれかのタブ一致）
-        var recovered = _settings.Recovery.FirstOrDefault(w => w.ActiveIndex >= 0 && w.ActiveIndex < w.Tabs.Count
+        // 異常終了からの開き直し待ちを最優先
+        // （今開き直している先頭の状態 → アクティブタブ一致 → いずれかのタブ一致）
+        // 先頭を優先しないと、代わりのフォルダで開いた場合に別ウィンドウの状態を取ってしまう
+        var next = _settings.Recovery.FirstOrDefault();
+        if (next != null && !(TabRecovery.PickFolder(next) is { } folder && SamePath(folder, currentUrl)))
+            next = null;
+        var recovered = next
+                     ?? _settings.Recovery.FirstOrDefault(w => w.ActiveIndex >= 0 && w.ActiveIndex < w.Tabs.Count
                             && SamePath(w.Tabs[w.ActiveIndex].Path, currentUrl))
                      ?? _settings.Recovery.FirstOrDefault(w => w.Tabs.Any(t => SamePath(t.Path, currentUrl)));
         var hit = recovered

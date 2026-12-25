@@ -128,6 +128,9 @@ public static class ShellHelper
             }
             catch { }
         }
+        // ネットワークフォルダ（file://server/share）は UNC パスに変換する
+        else if (url.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + Uri.UnescapeDataString(url[7..]).Replace('/', '\\');
         return url;
     }
 

@@ -179,15 +179,13 @@ public sealed class TabRecovery
     }
 
     /// <summary>開くフォルダを選ぶ。アクティブタブが存在しなければ、他のタブから探す。</summary>
-    private static string? PickFolder(SessionWindow w)
+    internal static string? PickFolder(SessionWindow w)
     {
         var paths = w.Tabs.Select(t => t.Path).ToList();
         if (w.ActiveIndex >= 0 && w.ActiveIndex < paths.Count) paths.Insert(0, paths[w.ActiveIndex]);
         foreach (var p in paths)
         {
             string local = ShellHelper.UrlToLocalPath(p);
-            // ネットワークフォルダ（file://server/share）は UNC パスに変換する
-            if (Uri.TryCreate(local, UriKind.Absolute, out var uri) && uri.IsUnc) local = uri.LocalPath;
             if (ShellHelper.IsVirtual(local) || Directory.Exists(local)) return local;
         }
         return null;
