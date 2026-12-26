@@ -94,6 +94,9 @@ public class OverlayBar : Window
         public string Url    { get; set; }
         public string Label  { get; set; } = "";
         public bool   Locked { get; set; }
+        // スクロール位置（ScrollUrl のフォルダを表示していた時の値）
+        public string ScrollUrl { get; set; } = "";
+        public ScrollPosition? Scroll { get; set; }
         public TabData(string url) => Url = url;
         public string DisplayName => Label.Length > 0 ? Label : ShellHelper.GetDisplayName(Url);
         public string LocalPath   => ShellHelper.UrlToLocalPath(Url);
@@ -807,6 +810,7 @@ public class OverlayBar : Window
     // ── タブUI ───────────────────────────────────────────────────
     public void RebuildTabStrip()
     {
+        if (_activeIndex >= 0 && _activeIndex < _tabs.Count) _shownTab = _tabs[_activeIndex];
         // 必ずどれか1つのタブがアクティブになるようにする
         if (_tabs.Count > 0) _activeIndex = Math.Clamp(_activeIndex, 0, _tabs.Count - 1);
         PersistSession();
@@ -1953,13 +1957,66 @@ public class OverlayBar : Window
         menu.IsOpen = true;
     }
 
+    // ── スクロール位置の保存・復元 ────────────────────────────────
+    private TabData? _shownTab;       // いまExplorerに表示しているタブ
+    private TabData? _restoringTab;   // スクロール復元が終わっていないタブ
+    private int _restoreGeneration;
+
+    private string CurrentExplorerUrl() =>
+        ShellHelper.GetAllExplorerTabs()
+            .FirstOrDefault(t => t.Hwnd == _explorer.MainHwnd)?.LocationURL ?? "";
+
+    /// <summary>移動する前に、表示中のタブのスクロール位置を控える。</summary>
+    private void SaveScrollPosition()
+    {
+        var tab = _shownTab;
+        // 復元の途中で切り替えた場合は、前に控えた値を残す
+        if (tab == null || tab == _restoringTab) return;
+        string url = CurrentExplorerUrl();
+        if (url.Length == 0 || !SamePath(url, tab.Url)) return;
+        tab.Scroll    = ExplorerScroll.TryGet(_explorer.MainHwnd);
+        tab.ScrollUrl = url;
+    }
+
+    /// <summary>移動先の一覧が表示されるのを待って、スクロール位置を戻す。</summary>
+    private async void RestoreScrollPosition(TabData tab, int generation)
+    {
+        if (tab.Scroll is not { } pos || !SamePath(tab.ScrollUrl, tab.Url)) return;
+        _restoringTab = tab;
+        try
+        {
+            // 項目が多いフォルダは少しずつ読み込まれるので、位置が2回続けて合うまで繰り返す
+            int settled = 0;
+            for (int i = 0; i < 30 && settled < 2; i++)
+            {
+                await System.Threading.Tasks.Task.Delay(100);
+                if (generation != _restoreGeneration) return;
+                if (!SamePath(CurrentExplorerUrl(), tab.Url)) continue;
+                settled = ExplorerScroll.Apply(_explorer.MainHwnd, pos) ? settled + 1 : 0;
+            }
+        }
+        catch { }
+        finally
+        {
+            if (generation == _restoreGeneration) _restoringTab = null;
+        }
+    }
+
     // ── ナビゲーション ────────────────────────────────────────────
     private void Navigate(string localPath)
     {
         if (string.IsNullOrEmpty(localPath)) return;
         bool isVirtual = ShellHelper.IsVirtual(localPath);
         if (!isVirtual && !Directory.Exists(localPath)) return;
+        SaveScrollPosition();
+        int generation = ++_restoreGeneration;
+        _restoringTab = null;
         ShellHelper.NavigateTo(_explorer.MainHwnd, localPath);
+        if (_activeIndex >= 0 && _activeIndex < _tabs.Count)
+        {
+            _shownTab = _tabs[_activeIndex];
+            RestoreScrollPosition(_shownTab, generation);
+        }
         if (isVirtual) return; // ホームなどは履歴に残さない
         SettingsStore.AddHistory(_settings, localPath);
         _saveSettings();
