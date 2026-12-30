@@ -51,6 +51,7 @@ public partial class SettingsWindow
         {
             if (e.OriginalSource == _groupList) ShowGroupDetail();
         };
+        EnableGroupDrag();
         left.Children.Add(_groupList);
         root.Children.Add(left);
 
@@ -61,6 +62,92 @@ public partial class SettingsWindow
 
         FillGroupList(_settings.TabGroups.FirstOrDefault());
         return _groupsTab = new TabItem { Header = "タブグループ", Content = root };
+    }
+
+    private const string GroupDragFormat = "QTBarExtension.TabGroup";
+    private TabGroup? _pressedGroup;
+    private Point     _pressedPoint;
+
+    /// <summary>グループ一覧をドラッグ＆ドロップで並べ替える。挿入位置は線で示す。</summary>
+    private void EnableGroupDrag()
+    {
+        _groupList.AllowDrop = true;
+
+        _groupList.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            _pressedGroup = ItemAt(e.OriginalSource)?.Tag as TabGroup;
+            _pressedPoint = e.GetPosition(_groupList);
+        };
+        _groupList.PreviewMouseLeftButtonUp += (_, _) => _pressedGroup = null;
+
+        _groupList.PreviewMouseMove += (_, e) =>
+        {
+            if (_pressedGroup is not { } g || e.LeftButton != MouseButtonState.Pressed) return;
+            var d = e.GetPosition(_groupList) - _pressedPoint;
+            if (Math.Abs(d.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(d.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            _pressedGroup = null;
+            DragDrop.DoDragDrop(_groupList, new DataObject(GroupDragFormat, g), DragDropEffects.Move);
+            ClearInsertLine();
+        };
+
+        _groupList.DragOver += (_, e) =>
+        {
+            e.Handled = true;
+            if (!e.Data.GetDataPresent(GroupDragFormat)) { e.Effects = DragDropEffects.None; return; }
+            e.Effects = DragDropEffects.Move;
+            ShowInsertLine(InsertIndex(e));
+        };
+        _groupList.DragLeave += (_, _) => ClearInsertLine();
+
+        _groupList.Drop += (_, e) =>
+        {
+            e.Handled = true;
+            ClearInsertLine();
+            if (e.Data.GetData(GroupDragFormat) is not TabGroup g) return;
+            int from = _settings.TabGroups.IndexOf(g), to = InsertIndex(e);
+            if (from < 0) return;
+            if (to > from) to--; // 自分を抜いた分だけ前にずれる
+            if (to == from) return;
+            _settings.TabGroups.RemoveAt(from);
+            _settings.TabGroups.Insert(to, g);
+            // ドロップ処理の終了後に一覧を作り直す
+            Dispatcher.BeginInvoke(() => SaveGroups(g));
+        };
+    }
+
+    private ListBoxItem? ItemAt(object source) =>
+        source is DependencyObject d
+            ? ItemsControl.ContainerFromElement(_groupList, d) as ListBoxItem : null;
+
+    /// <summary>カーソル位置から挿入先（0～件数）を求める。</summary>
+    private int InsertIndex(DragEventArgs e)
+    {
+        for (int i = 0; i < _groupList.Items.Count; i++)
+        {
+            var item = (ListBoxItem)_groupList.Items[i];
+            if (e.GetPosition(item).Y < item.ActualHeight / 2) return i;
+        }
+        return _groupList.Items.Count;
+    }
+
+    private void ShowInsertLine(int index)
+    {
+        ClearInsertLine();
+        int count = _groupList.Items.Count;
+        if (count == 0) return;
+        var item = (ListBoxItem)_groupList.Items[Math.Min(index, count - 1)];
+        item.BorderBrush     = new SolidColorBrush(Color.FromRgb(0, 120, 212));
+        item.BorderThickness = index < count ? new Thickness(0, 2, 0, 0) : new Thickness(0, 0, 0, 2);
+    }
+
+    private void ClearInsertLine()
+    {
+        foreach (ListBoxItem item in _groupList.Items)
+        {
+            item.ClearValue(Control.BorderBrushProperty);
+            item.ClearValue(Control.BorderThicknessProperty);
+        }
     }
 
     private TabGroup? SelectedGroup => (_groupList.SelectedItem as ListBoxItem)?.Tag as TabGroup;

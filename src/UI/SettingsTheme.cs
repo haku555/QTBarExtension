@@ -265,7 +265,7 @@ internal static class SettingsTheme
   <Setter Property='Foreground' Value='#F0F0F0'/>
   <Setter Property='Template'><Setter.Value>
     <ControlTemplate TargetType='ListBoxItem'>
-      <Border x:Name='Bd' Background='Transparent' Padding='{TemplateBinding Padding}'><ContentPresenter/></Border>
+      <Border x:Name='Bd' Background='Transparent' Padding='{TemplateBinding Padding}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}'><ContentPresenter/></Border>
       <ControlTemplate.Triggers>
         <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Bd' Property='Background' Value='#404040'/></Trigger>
         <Trigger Property='IsSelected' Value='True'><Setter TargetName='Bd' Property='Background' Value='#0F5A94'/></Trigger>
