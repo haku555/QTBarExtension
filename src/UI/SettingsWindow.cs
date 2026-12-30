@@ -66,39 +66,6 @@ public partial class SettingsWindow : Window
         return (ControlTemplate)System.Windows.Markup.XamlReader.Parse(xaml);
     }
 
-    // ── 履歴タブ ────────────────────────────────────────────────
-    private TabItem MakeHistoryTab()
-    {
-        var item  = new TabItem { Header = "履歴" };
-        var panel = new StackPanel { Margin = new Thickness(8) };
-
-        var clear = new Button { Content = "履歴をすべてクリア", Width = 140, Margin = new Thickness(0, 0, 0, 8) };
-        clear.Click += (_, _) => { _settings.History.Clear(); _save(); Reload(); };
-        panel.Children.Add(clear);
-
-        foreach (var h in _settings.History)
-        {
-            string name = Path.GetFileName(
-                Uri.UnescapeDataString(h.Path.Replace("file:///", "").Replace('/', '\\')));
-            var line = new TextBlock
-            {
-                Text       = $"{(string.IsNullOrEmpty(name) ? h.Path : name)}  ({h.VisitedAt:MM/dd HH:mm})",
-                FontSize   = 11,
-                Margin     = new Thickness(0, 1, 0, 1),
-                ToolTip    = h.Path,
-            };
-            line.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-            panel.Children.Add(line);
-        }
-
-        item.Content = new ScrollViewer
-        {
-            Content = panel,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-        };
-        return item;
-    }
-
     // ── 一般設定タブ ─────────────────────────────────────────────
     private TabItem MakeGeneralTab()
     {

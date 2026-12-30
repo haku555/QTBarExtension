@@ -46,6 +46,21 @@ public static class ExplorerLauncher
         timer.Start();
     }
 
+    /// <summary>表示中のExplorerウィンドウを手前にある順で返す。</summary>
+    public static List<IntPtr> CabinetsInZOrder()
+    {
+        var list = new List<IntPtr>();
+        var sb = new StringBuilder(64);
+        EnumWindows((h, _) => // EnumWindowsはZ順（手前から）で列挙する
+        {
+            sb.Clear();
+            GetClassName(h, sb, 64);
+            if (sb.ToString() == "CabinetWClass" && IsWindowVisible(h)) list.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
     private static HashSet<IntPtr> SnapshotCabinets()
     {
         var set = new HashSet<IntPtr>();
@@ -60,7 +75,7 @@ public static class ExplorerLauncher
         return set;
     }
 
-    private static void ForceForeground(IntPtr hwnd)
+    public static void ForceForeground(IntPtr hwnd)
     {
         if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
 

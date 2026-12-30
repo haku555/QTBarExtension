@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Threading;
 using QTBarExtension.Core;
@@ -150,6 +151,25 @@ public partial class App : Application
                 app.ShowSettingsWindow();
                 if (groups) app._settingsWindow?.SelectGroupsTab();
             }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
+
+    /// <summary>直近に使ったExplorerのタブとして開く。タブバーがなければ新しいウィンドウで開く。</summary>
+    public static void OpenInTab(string path)
+    {
+        if (Current is not App app) return;
+        var windows = ExplorerLauncher.CabinetsInZOrder()
+            .Where(h => app._settings.ShowTabBar && app._bars.ContainsKey(h))
+            .ToList();
+        if (windows.Count == 0)
+        {
+            ExplorerLauncher.OpenFolderInFront(path);
+            return;
+        }
+        // 最小化されていないウィンドウを優先する
+        int i = windows.FindIndex(h => !QTBarExtension.Core.NativeMethods.IsIconic(h));
+        var hwnd = windows[Math.Max(i, 0)];
+        ExplorerLauncher.ForceForeground(hwnd);
+        app._bars[hwnd].AddTab(path);
     }
 
     private void ShowSettingsWindow()
