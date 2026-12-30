@@ -594,6 +594,10 @@ public class PreviewPopupWindow : Window
 
         PlaceContent(content, screenX, screenY);
 
+        // 透過ウィンドウ上のMediaElementはGPU描画だと映像が固まる環境があるため、
+        // 動画の表示中だけソフトウェア描画に切り替える。
+        SetSoftwareRendering(info.Kind == Services.PreviewKind.Video && _media != null);
+
         if (_media != null)
         {
             Dispatcher.InvokeAsync(() =>
@@ -614,6 +618,12 @@ public class PreviewPopupWindow : Window
                 if (_playBtn != null) _playBtn.Content = "❙❙";
             }, DispatcherPriority.Loaded);
         }
+    }
+
+    private void SetSoftwareRendering(bool software)
+    {
+        if (PresentationSource.FromVisual(this) is HwndSource { CompositionTarget: { } target })
+            target.RenderMode = software ? RenderMode.SoftwareOnly : RenderMode.Default;
     }
 
     private void UpdateNavRow()
@@ -792,8 +802,9 @@ public class PreviewPopupWindow : Window
             Stretch = Stretch.Uniform, Volume = _settings.PlaybackVolume / 100.0,
             Width = ContentWidth, Height = ContentHeight,
         };
-        // 縮小表示時のジャギー対策（WPF合成レイヤーでのリサイズ品質を改善）
-        RenderOptions.SetBitmapScalingMode(_media, BitmapScalingMode.HighQuality);
+        // 動画は毎フレーム縮小するため、高品質(Fant)だと描画が追いつかず
+        // 映像が先頭で止まって音声だけ進むことがある。軽いバイリニアにする。
+        RenderOptions.SetBitmapScalingMode(_media, BitmapScalingMode.LowQuality);
         var capturedInfo = info;
         _media.MediaOpened += (_, _) =>
         {
