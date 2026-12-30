@@ -47,6 +47,8 @@ public class OverlayBar : Window
     private bool   _isFolderDragging   = false; // Explorerからのフォルダドラッグ中
     private bool  _isDragging;
     private Point _dragStartPos;
+    // ドラッグ中のタブ本体（複製タブはURLが同じなので、URLでは特定できない）
+    private TabData? _draggedTab;
 
     // クロスBarドラッグ受け入れ状態（他のBarからドラッグされてきた場合）
     private bool   _isCrossBarTarget    = false;
@@ -207,9 +209,8 @@ public class OverlayBar : Window
     // ── フォルダD&D受け入れ ───────────────────────────────────────
     private void OnBarDrop(object sender, DragEventArgs e)
     {
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        var files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
-        if (files == null) return;
+        if (!ShellDragData.HasData(e.Data)) return;
+        var files = e.Data.GetData(DataFormats.FileDrop) as string[] ?? [];
 
         // タブ上へのドロップ: そのタブのフォルダへ移動／コピー（上書き確認はExplorer標準ダイアログ）
         if (_hoverTabIndex >= 0 && _hoverTabIndex < _tabs.Count)
@@ -225,6 +226,10 @@ public class OverlayBar : Window
             e.Handled = true;
             return;
         }
+
+        // タブにするフォルダ（PC・ホームなどの仮想フォルダを含む）
+        var folders = ShellDragData.GetFolders(e.Data);
+        e.Effects = folders.Count > 0 ? NewTabEffect(e) : DragDropEffects.None;
 
         // ドロップ位置を確定（DragOver中のインジケーター位置を使用）
         int insertAt = (_dropTargetIndex == CloneZoneIndex || _dropTargetIndex < 0)
@@ -243,10 +248,9 @@ public class OverlayBar : Window
         _folderIndicatorChildIdx = -1;
 
         bool first = true;
-        foreach (var filePath in files)
+        foreach (var folder in folders)
         {
-            if (!Directory.Exists(filePath)) continue;
-            string url = "file:///" + filePath.Replace('\\', '/');
+            string url = ShellHelper.IsVirtual(folder) ? folder : "file:///" + folder.Replace('\\', '/');
 
             // 重複チェックなし: 同じフォルダでも新タブとして追加する
 
@@ -254,7 +258,7 @@ public class OverlayBar : Window
             if (first)
             {
                 _activeIndex = insertAt;
-                Navigate(filePath);
+                Navigate(folder);
                 first = false;
             }
             insertAt++;
@@ -304,7 +308,7 @@ public class OverlayBar : Window
 
     private void OnBarDragOver(object sender, DragEventArgs e)
     {
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (!ShellDragData.HasData(e.Data)) return;
 
         // ドラッグ開始時のみスナップショット取得
         if (!_isFolderDragging)
@@ -350,7 +354,7 @@ public class OverlayBar : Window
         double localX = curPt.X - stripOrigin.X;
         if (!double.IsNaN(_lastFolderDragLocalX) && Math.Abs(localX - _lastFolderDragLocalX) < 8.0)
         {
-            e.Effects = DragDropEffects.Copy;
+            e.Effects = NewTabEffect(e);
             e.Handled = true;
             return;
         }
@@ -365,7 +369,7 @@ public class OverlayBar : Window
             UpdateFolderIndicator(newIndex);
         }
 
-        e.Effects = DragDropEffects.Copy;
+        e.Effects = NewTabEffect(e);
         e.Handled = true;
     }
 
@@ -431,6 +435,14 @@ public class OverlayBar : Window
         _folderIndicator         = null;
         _folderIndicatorChildIdx = -1;
     }
+
+    /// <summary>
+    /// 新しいタブを作るドロップの効果。左ペインの「PC」などはリンクしか許可しないため、
+    /// ドラッグ元が許可している中から選ぶ（元が削除されうるMoveは使わない）。
+    /// </summary>
+    private static DragDropEffects NewTabEffect(DragEventArgs e) =>
+        e.AllowedEffects.HasFlag(DragDropEffects.Copy) ? DragDropEffects.Copy
+        : e.AllowedEffects & DragDropEffects.Link;
 
     /// <summary>Ctrl=コピー / Shift=移動 / 無修飾=同一ドライブは移動・別ドライブはコピー（Explorer準拠）</summary>
     private static bool ResolveMove(DragEventArgs e, string[] files, string destDir)
@@ -1185,6 +1197,7 @@ public class OverlayBar : Window
             _isDragging = true;
             // TabDragServiceでゴーストを開始（Explorer外まで追従できる独立ウィンドウ）
             var tab = _tabs[_dragSourceIndex];
+            _draggedTab = tab;
             Color accent = Accent;
             if (_activeGroup != null)
                 accent = GroupEditDialog.HexToColor(_activeGroup.Color);
@@ -1217,6 +1230,8 @@ public class OverlayBar : Window
 
         _isDragging      = false;
         _dragSourceIndex = -1;
+        var dragged = _draggedTab;
+        _draggedTab = null;
 
         // マーカーでドロップ種別を識別
         bool isDetach = rawUrl.StartsWith("__DETACH__:", StringComparison.Ordinal);
@@ -1229,7 +1244,7 @@ public class OverlayBar : Window
         if (isSame && target == this)
         {
             // 同じBar内ドロップ確定
-            int srcIdx = _tabs.FindIndex(t => t.Url == url);
+            int srcIdx = dragged != null ? _tabs.IndexOf(dragged) : -1;
 
             // _dropTargetIndex == _tabs.Count かつ バー末尾の右端 → 複製
             // _dropTargetIndex == -1 → インジケーターなし（空白）→ 複製
@@ -1265,7 +1280,7 @@ public class OverlayBar : Window
             return;
         }
 
-        int idx = _tabs.FindIndex(t => t.Url == url);
+        int idx = dragged != null ? _tabs.IndexOf(dragged) : -1;
         if (idx < 0) { RebuildTabStrip(); return; }
 
         if (!isDetach && target != this)
@@ -1305,6 +1320,7 @@ public class OverlayBar : Window
         TabDragService.Instance.TabDropped   -= OnTabDropped;
         TabDragService.Instance.DragCancelled -= OnDragCancelled;
         _isDragging       = false;
+        _draggedTab       = null;
         _dragSourceIndex  = -1;
         _dropTargetIndex  = -1;
         _dragTabWidths    = [];
