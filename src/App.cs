@@ -140,6 +140,18 @@ public partial class App : Application
     /// 設定ウィンドウを表示する。既に開いている場合は新規生成せず、
     /// 既存のウィンドウを前面に出してアクティブ化するだけにする（二重起動防止）。
     /// </summary>
+    /// <summary>タブバーのメニューから設定を開く。</summary>
+    public static void OpenSettings(bool groups = false)
+    {
+        // メニューが閉じてから開く（閉じる処理でExplorerが前面に戻るため）
+        if (Current is App app)
+            app.Dispatcher.BeginInvoke(() =>
+            {
+                app.ShowSettingsWindow();
+                if (groups) app._settingsWindow?.SelectGroupsTab();
+            }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
+
     private void ShowSettingsWindow()
     {
         if (_settingsWindow != null)
@@ -169,14 +181,19 @@ public partial class App : Application
     }
 
     /// <summary>ウィンドウを最前面に出してアクティブ化する（Explorerの背面に隠れないように）。</summary>
-    private static void BringToFront(Window win)
+    internal static void BringToFront(Window win)
     {
         // 一瞬Topmostにして全ウィンドウの前へ出し、その後解除する
         win.Topmost = true;
         win.Activate();
+        // Explorerが前面のままだとActivateだけでは切り替わらないことがある
+        SetForegroundWindow(new System.Windows.Interop.WindowInteropHelper(win).Handle);
         win.Topmost = false;
         win.Focus();
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     private void SetupTrayIcon()
     {

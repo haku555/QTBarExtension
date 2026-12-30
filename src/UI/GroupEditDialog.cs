@@ -133,6 +133,13 @@ public class GroupEditDialog : Window
         SetPos(btns, 4, 0, 2);
 
         Content = grid;
+        // タブバーから開いた場合も他のアプリの後ろに隠れないようにする
+        Loaded += (_, _) =>
+        {
+            QTBarExtension.App.BringToFront(this);
+            _nameBox.Focus();
+            _nameBox.SelectAll();
+        };
         if (SettingsTheme.Current is { } settings)
             SettingsTheme.Apply(this, SettingsTheme.IsDark(settings));
     }

@@ -10,6 +10,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Rectangle = System.Windows.Shapes.Rectangle;
 using System.Windows.Threading;
 using QTBarExtension.Core;
 using QTBarExtension.Models;
@@ -1728,67 +1729,67 @@ public class OverlayBar : Window
         menu.Items.Add(new Separator());
 
         // グループ管理
-        var groupMenu = new MenuItem { Header = "グループ" };
+        var groupMenu = new MenuItem { Header = "タブグループ" };
 
-        // 現在のタブセットを保存
-        var saveGrp = new MenuItem { Header = "現在のタブセットをグループとして保存..." };
-        saveGrp.Click += (_, _) => SaveCurrentAsGroup();
-        groupMenu.Items.Add(saveGrp);
-
-        // 現在のアクティブタブをグループに追加
-        if (_settings.TabGroups.Count > 0 && _tabs.Count > 0)
+        Rectangle Swatch(TabGroup g) => new()
         {
-            var addToGrp = new MenuItem { Header = "現在のタブをグループに追加..." };
+            Width = 12, Height = 12, RadiusX = 6, RadiusY = 6,
+            Fill = new SolidColorBrush(GroupEditDialog.HexToColor(g.Color)),
+        };
+
+        // グループを開く（いちばん使うので先頭に並べる）
+        foreach (var g in _settings.TabGroups)
+        {
+            var grp = g;
+            var item = new MenuItem
+            {
+                Header    = $"{grp.Name.Replace("_", "__")}  ({grp.Tabs.Count})",
+                Icon      = Swatch(grp),
+                IsEnabled = grp.Tabs.Count > 0,
+                ToolTip   = string.Join("\n", grp.Tabs.Select(t => ShellHelper.UrlToLocalPath(t.Path))),
+            };
+            if (grp.Tabs.Count == 0) item.ToolTip = null;
+            item.Click += (_, _) => OpenGroup(grp);
+            groupMenu.Items.Add(item);
+        }
+        if (_settings.TabGroups.Count > 0) groupMenu.Items.Add(new Separator());
+
+        // 現在のアクティブタブをグループに追加（追加済みは選べない）
+        if (_settings.TabGroups.Count > 0 && _activeIndex >= 0 && _activeIndex < _tabs.Count)
+        {
+            var currentTab = _tabs[_activeIndex];
+            var addToGrp = new MenuItem { Header = "今のタブをグループに追加" };
             foreach (var g in _settings.TabGroups)
             {
                 var grp = g;
-                var clr = GroupEditDialog.HexToColor(grp.Color);
-                var subItem = new MenuItem { Header = $"「{grp.Name}」に追加" };
-                // 色スウォッチをアイコン代わりに
-                subItem.Icon = new System.Windows.Shapes.Rectangle
+                bool has = grp.Tabs.Any(t => SamePath(t.Path, currentTab.Url));
+                var subItem = new MenuItem
                 {
-                    Width = 12, Height = 12,
-                    Fill = new SolidColorBrush(clr),
-                    RadiusX = 2, RadiusY = 2,
+                    Header    = grp.Name.Replace("_", "__") + (has ? "（追加済み）" : ""),
+                    Icon      = Swatch(grp),
+                    IsEnabled = !has,
                 };
                 subItem.Click += (_, _) =>
                 {
-                    var currentTab = _tabs[_activeIndex];
-                    // 重複チェック
-                    if (!grp.Tabs.Any(t => t.Path.Equals(currentTab.Url, StringComparison.OrdinalIgnoreCase)
-                                        || t.Path.Equals(currentTab.LocalPath, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        grp.Tabs.Add(new TabEntry { Path = currentTab.Url });
-                        _saveSettings();
-                    }
+                    grp.Tabs.Add(new TabEntry { Path = currentTab.Url });
+                    _saveSettings();
                 };
                 addToGrp.Items.Add(subItem);
             }
             groupMenu.Items.Add(addToGrp);
         }
 
-        if (_settings.TabGroups.Count > 0)
-        {
-            groupMenu.Items.Add(new Separator());
-            foreach (var g in _settings.TabGroups)
-            {
-                var grp = g;
-                var clr = GroupEditDialog.HexToColor(grp.Color);
-                var item = new MenuItem { Header = $"「{grp.Name}」を開く" };
-                item.Icon = new System.Windows.Shapes.Rectangle
-                {
-                    Width = 12, Height = 12,
-                    Fill = new SolidColorBrush(clr),
-                    RadiusX = 2, RadiusY = 2,
-                };
-                item.Click += (_, _) => OpenGroup(grp);
-                groupMenu.Items.Add(item);
-            }
-        }
+        var saveGrp = new MenuItem { Header = "今のタブをすべて新しいグループに保存..." };
+        saveGrp.Click += (_, _) => SaveCurrentAsGroup();
+        groupMenu.Items.Add(saveGrp);
+
+        var editGrp = new MenuItem { Header = "グループを編集..." };
+        editGrp.Click += (_, _) => QTBarExtension.App.OpenSettings(groups: true);
+        groupMenu.Items.Add(editGrp);
         menu.Items.Add(groupMenu);
 
         menu.Items.Add(new Separator());
-        Add("設定...", () => new SettingsWindow(_settings, _saveSettings, RefreshTheme).Show());
+        Add("設定...", () => QTBarExtension.App.OpenSettings());
         menu.IsOpen = true;
     }
 
@@ -1969,7 +1970,7 @@ public class OverlayBar : Window
             Navigate(_tabs[0].LocalPath); RebuildTabStrip();
         });
         menu.Items.Add(new Separator());
-        Add("設定...", () => new SettingsWindow(_settings, _saveSettings, RefreshTheme).Show());
+        Add("設定...", () => QTBarExtension.App.OpenSettings());
         menu.IsOpen = true;
     }
 

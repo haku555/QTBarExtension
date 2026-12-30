@@ -9,9 +9,10 @@ using QTBarExtension.Services;
 
 namespace QTBarExtension.UI;
 
-public class SettingsWindow : Window
+public partial class SettingsWindow : Window
 {
     private readonly AppSettings _settings;
+    private readonly TabControl  _tabs;
     private readonly Action      _save;
     private readonly Action      _refresh;
     private readonly PreviewContentProvider? _previewProvider;
@@ -25,7 +26,7 @@ public class SettingsWindow : Window
         _previewProvider = previewProvider;
 
         Title  = "QTBarExtension - 設定";
-        Width  = 560;
+        Width  = 640;
         Height = 620;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
@@ -39,6 +40,7 @@ public class SettingsWindow : Window
         tab.Items.Add(MakePreviewWindowTab());
         tab.Items.Add(MakeAboutTab());
         Content = tab;
+        _tabs = tab;
         SettingsTheme.Apply(this, SettingsTheme.IsDark(_settings));
     }
 
@@ -62,146 +64,6 @@ public class SettingsWindow : Window
   </DockPanel>
 </ControlTemplate>";
         return (ControlTemplate)System.Windows.Markup.XamlReader.Parse(xaml);
-    }
-
-    // ── タブグループ管理 ─────────────────────────────────────────
-    private TabItem MakeGroupsTab()
-    {
-        var item  = new TabItem { Header = "タブグループ" };
-        var panel = new StackPanel { Margin = new Thickness(8) };
-
-        foreach (var group in _settings.TabGroups)
-        {
-            var g   = group;
-            var clr = GroupEditDialog.HexToColor(g.Color);
-
-            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
-
-            var swatch = new Border
-            {
-                Width = 16, Height = 16,
-                Background = new SolidColorBrush(clr),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(150, 150, 150)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(2),
-                Margin = new Thickness(0, 0, 6, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-
-            var editBtn = new Button { Content = "編集", Width = 50, Margin = new Thickness(4, 0, 0, 0) };
-            editBtn.Click += (_, _) =>
-            {
-                var dlg = new GroupEditDialog(g);
-                if (dlg.ShowDialog() == true && dlg.Result != null)
-                {
-                    g.Name = dlg.Result.Name; g.Color = dlg.Result.Color;
-                    _save(); Reload();
-                }
-            };
-
-            var delBtn = new Button { Content = "削除", Width = 50, Margin = new Thickness(4, 0, 0, 0) };
-            delBtn.SetResourceReference(Control.ForegroundProperty, "DangerBrush");
-            delBtn.Click += (_, _) =>
-            {
-                if (MessageBox.Show($"グループ「{g.Name}」を削除しますか？", "確認",
-                    MessageBoxButton.YesNo) == MessageBoxResult.Yes)
-                {
-                    _settings.TabGroups.Remove(g);
-                    _save(); Reload();
-                }
-            };
-
-            DockPanel.SetDock(editBtn, Dock.Right);
-            DockPanel.SetDock(delBtn,  Dock.Right);
-            header.Children.Add(swatch);
-            header.Children.Add(delBtn);
-            header.Children.Add(editBtn);
-            header.Children.Add(new TextBlock
-            {
-                Text = g.Name, FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-
-            var box = new GroupBox
-            {
-                Margin = new Thickness(0, 0, 0, 8),
-                Padding = new Thickness(4),
-                Header = header,
-                BorderBrush = new SolidColorBrush(Color.FromArgb(180, clr.R, clr.G, clr.B)),
-                BorderThickness = new Thickness(1.5),
-            };
-            var inner = new StackPanel();
-
-            foreach (var t in g.Tabs)
-            {
-                var entry = t;
-                var row   = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-                var del   = new Button { Content = "×", Width = 22, Height = 22, Margin = new Thickness(4, 0, 0, 0) };
-                del.Click += (_, _) => { g.Tabs.Remove(entry); _save(); Reload(); };
-                DockPanel.SetDock(del, Dock.Right);
-                string name = Path.GetFileName(
-                    Uri.UnescapeDataString(entry.Path.Replace("file:///", "").Replace('/', '\\')));
-                row.Children.Add(del);
-                row.Children.Add(new TextBlock
-                {
-                    Text = $"📁 {(string.IsNullOrEmpty(name) ? entry.Path : name)}",
-                    VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    ToolTip = entry.Path,
-                });
-                inner.Children.Add(row);
-            }
-
-            var addRow  = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
-            var pathBox = new TextBox { Width = 180, Margin = new Thickness(0, 0, 4, 0), FontSize = 11 };
-            var browse  = new Button { Content = "参照...", Width = 60, Margin = new Thickness(0, 0, 4, 0) };
-            browse.Click += (_, _) =>
-            {
-                var dlg = new System.Windows.Forms.FolderBrowserDialog();
-                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
-                    pathBox.Text = dlg.SelectedPath;
-            };
-            var addBtn = new Button { Content = "追加", Width = 46 };
-            addBtn.Click += (_, _) =>
-            {
-                var p = pathBox.Text.Trim();
-                if (Directory.Exists(p))
-                {
-                    g.Tabs.Add(new TabEntry { Path = p });
-                    _save(); Reload();
-                }
-            };
-            addRow.Children.Add(pathBox);
-            addRow.Children.Add(browse);
-            addRow.Children.Add(addBtn);
-            inner.Children.Add(addRow);
-
-            box.Content = inner;
-            panel.Children.Add(box);
-        }
-
-        var newGrpBtn = new Button
-        {
-            Content = "＋ 新しいグループを作成",
-            Margin  = new Thickness(0, 4, 0, 0),
-        };
-        newGrpBtn.Click += (_, _) =>
-        {
-            var dlg = new GroupEditDialog(null);
-            if (dlg.ShowDialog() == true && dlg.Result != null)
-            {
-                _settings.TabGroups.Add(dlg.Result);
-                _save(); Reload();
-            }
-        };
-        panel.Children.Add(newGrpBtn);
-
-        item.Content = new ScrollViewer
-        {
-            Content = panel,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-        };
-        return item;
     }
 
     // ── 履歴タブ ────────────────────────────────────────────────
@@ -1248,6 +1110,7 @@ public class SettingsWindow : Window
         _refresh();
         Close();
         var next = new SettingsWindow(_settings, _save, _refresh, _previewProvider);
+        next._tabs.SelectedIndex = _tabs.SelectedIndex; // 開いていたページを保つ
         Reopened?.Invoke(next);
         next.Show();
     }
