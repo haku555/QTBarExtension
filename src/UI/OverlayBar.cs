@@ -35,6 +35,8 @@ public class OverlayBar : Window
 
     private readonly StackPanel      _tabStrip;
     private readonly Border          _rootBorder;
+    private StackPanel? _buttonPanel;   // 右側のボタン群
+    private bool        _appliedDark;   // いま適用している配色
     private readonly DispatcherTimer _timer;
     private bool _timerRunning;
 
@@ -175,6 +177,7 @@ public class OverlayBar : Window
         btnPanel.Children.Add(MakeIconBtn("🕐", "履歴",                    ShowHistory));
         btnPanel.Children.Add(MakeIconBtn("☰",  "メニュー",                ShowMenu));
         Grid.SetColumn(btnPanel, 1);
+        _buttonPanel = btnPanel;
 
         grid.Children.Add(tabScroll);
 
@@ -562,6 +565,11 @@ public class OverlayBar : Window
     // ── テーマ ────────────────────────────────────────────────────
     private void ApplyThemeToRoot()
     {
+        _appliedDark = IsDark;
+        if (_buttonPanel != null)
+            foreach (var child in _buttonPanel.Children)
+                if (child is Border { Child: TextBlock icon })
+                    icon.Foreground = new SolidColorBrush(TextInactive);
         _rootBorder.Background  = new SolidColorBrush(BgColor);
         _rootBorder.BorderBrush = new SolidColorBrush(BorderColor);
     }
@@ -675,7 +683,13 @@ public class OverlayBar : Window
     {
         if (_timerRunning) return;
         _timerRunning = true;
-        try { SyncTabsFromShell(); }
+        try
+        {
+            // Windows側のライト/ダーク切り替えに追従する
+            if (IsDark != _appliedDark && !_isDragging && !_isFolderDragging && !_isCrossBarTarget)
+                RebuildTabStrip();
+            SyncTabsFromShell();
+        }
         catch { }
         finally { _timerRunning = false; }
     }
@@ -827,6 +841,7 @@ public class OverlayBar : Window
         // 必ずどれか1つのタブがアクティブになるようにする
         if (_tabs.Count > 0) _activeIndex = Math.Clamp(_activeIndex, 0, _tabs.Count - 1);
         PersistSession();
+        ApplyThemeToRoot(); // テーマ変更時に背景とボタンも塗り直す
         _tabStrip.Children.Clear();
         // タブ列右端をリセット（どちらのドラッグ中でもないときは再計算後に更新）
         bool anyDragging = _isDragging || _isFolderDragging || _isCrossBarTarget;
