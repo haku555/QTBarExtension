@@ -102,6 +102,8 @@ public class OverlayBar : Window
         // スクロール位置（ScrollUrl のフォルダを表示していた時の値）
         public string ScrollUrl { get; set; } = "";
         public ScrollPosition? Scroll { get; set; }
+        // 選択状態（ScrollUrl のフォルダを表示していた時の値）
+        public ShellHelper.Selection? Selection { get; set; }
         public TabData(string url) => Url = url;
         public string DisplayName => Label.Length > 0 ? Label : ShellHelper.GetDisplayName(Url);
         public string LocalPath   => ShellHelper.UrlToLocalPath(Url);
@@ -2017,13 +2019,17 @@ public class OverlayBar : Window
         string url = CurrentExplorerUrl();
         if (url.Length == 0 || !SamePath(url, tab.Url)) return;
         tab.Scroll    = ExplorerScroll.TryGet(_explorer.MainHwnd);
+        tab.Selection = ShellHelper.GetSelection(_explorer.MainHwnd);
         tab.ScrollUrl = url;
     }
 
     /// <summary>移動先の一覧が表示されるのを待って、スクロール位置を戻す。</summary>
     private async void RestoreScrollPosition(TabData tab, int generation)
     {
-        if (tab.Scroll is not { } pos || !SamePath(tab.ScrollUrl, tab.Url)) return;
+        if (!SamePath(tab.ScrollUrl, tab.Url)) return;
+        var pos = tab.Scroll;
+        var selection = tab.Selection;
+        if (pos == null && selection == null) return;
         _restoringTab = tab;
         try
         {
@@ -2034,7 +2040,14 @@ public class OverlayBar : Window
                 await System.Threading.Tasks.Task.Delay(100);
                 if (generation != _restoreGeneration) return;
                 if (!SamePath(CurrentExplorerUrl(), tab.Url)) continue;
-                settled = ExplorerScroll.Apply(_explorer.MainHwnd, pos) ? settled + 1 : 0;
+                // 選択するとスクロールが動くので、選択を先に戻す
+                if (selection != null)
+                {
+                    if (!ShellHelper.SetSelection(_explorer.MainHwnd, selection)) continue;
+                    selection = null;
+                }
+                if (pos is not { } p) break;
+                settled = ExplorerScroll.Apply(_explorer.MainHwnd, p) ? settled + 1 : 0;
             }
         }
         catch { }

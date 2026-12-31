@@ -115,6 +115,86 @@ public static class ShellHelper
         return false;
     }
 
+    /// <summary>ファイル一覧で選択中の項目名と、フォーカスのある項目名。</summary>
+    public record Selection(List<string> Names, string Focused);
+
+    private const int MaxSelection = 500; // 大量選択は復元が重いので上限を設ける
+
+    public static Selection? GetSelection(IntPtr explorerHwnd)
+    {
+        Selection? result = null;
+        WithDocument(explorerHwnd, doc =>
+        {
+            dynamic items = doc.SelectedItems();
+            int count = Math.Min((int)items.Count, MaxSelection);
+            var names = new List<string>();
+            for (int i = 0; i < count; i++)
+                names.Add(ItemName(items.Item(i)));
+            if (names.Count == 0) return;
+            string focused = "";
+            try { focused = ItemName(doc.FocusedItem); } catch { }
+            result = new Selection(names, focused);
+        });
+        return result;
+    }
+
+    /// <summary>選択を戻す。一覧がまだ読み込み中なら false（呼び出し元で再試行する）。</summary>
+    public static bool SetSelection(IntPtr explorerHwnd, Selection selection)
+    {
+        bool done = false;
+        WithDocument(explorerHwnd, doc =>
+        {
+            dynamic folder = doc.Folder;
+            int selected = 0;
+            foreach (var name in selection.Names)
+            {
+                dynamic? item = folder.ParseName(name);
+                if (item == null) continue; // 削除・名前変更された項目は飛ばす
+                int flags = 0x1; // 選択
+                if (selected == 0) flags |= 0x4; // 他の選択を解除
+                if (name == selection.Focused) flags |= 0x10; // フォーカス
+                doc.SelectItem((object)item, flags);
+                selected++;
+            }
+            done = selected == 0 || (int)doc.SelectedItems().Count >= selected;
+        });
+        return done;
+    }
+
+    // 表示名は拡張子が省かれることがあるので、パスの末尾を使う
+    private static string ItemName(dynamic item) =>
+        System.IO.Path.GetFileName((string)item.Path);
+
+    private static void WithDocument(IntPtr explorerHwnd, Action<dynamic> action)
+    {
+        object? shellObj = null;
+        dynamic? windows = null;
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("Shell.Application");
+            if (shellType == null) return;
+            shellObj = Activator.CreateInstance(shellType);
+            if (shellObj == null) return;
+
+            dynamic shell = shellObj;
+            windows = shell.Windows();
+            int count = (int)windows.Count;
+            for (int i = 0; i < count; i++)
+            {
+                dynamic? win = windows.Item(i);
+                if (win == null || (IntPtr)(int)win.HWND != explorerHwnd) continue;
+                action(win.Document);
+                return;
+            }
+        }
+        catch { }
+        finally
+        {
+            try { if (windows  != null) Marshal.ReleaseComObject(windows);  } catch { }
+            try { if (shellObj != null) Marshal.ReleaseComObject(shellObj); } catch { }
+        }
+    }
+
     public static string UrlToLocalPath(string url)
     {
         if (string.IsNullOrEmpty(url)) return url;
