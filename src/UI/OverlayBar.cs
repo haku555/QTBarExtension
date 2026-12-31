@@ -1214,6 +1214,10 @@ public class OverlayBar : Window
         if (!_isDragging && dist > 8)
         {
             _isDragging = true;
+            // 前回のドラッグの測定値が残っていると、開始直後に複製ゾーンと誤判定する
+            _dropTargetIndex    = -1;
+            _dragTabWidths      = [];
+            _tabStripRightCache = 0;
             // TabDragServiceでゴーストを開始（Explorer外まで追従できる独立ウィンドウ）
             var tab = _tabs[_dragSourceIndex];
             _draggedTab = tab;
@@ -1375,12 +1379,13 @@ public class OverlayBar : Window
         try
         {
             GetCursorPos(out POINT curPt);
-            var barOrigin   = this.PointToScreen(new Point(0, 0));
-            var stripOrigin = _tabStrip.PointToScreen(new Point(0, 0));
+            // GetCursorPosは物理ピクセルなので、WPFの座標（拡大率反映後）に変換して比べる
+            var screenPt = new Point(curPt.X, curPt.Y);
+            var barPt    = this.PointFromScreen(screenPt);
 
             // バーの範囲外 → インジケーターなし
-            if (curPt.X < barOrigin.X || curPt.X > barOrigin.X + this.ActualWidth ||
-                curPt.Y < barOrigin.Y || curPt.Y > barOrigin.Y + this.ActualHeight)
+            if (barPt.X < 0 || barPt.X > this.ActualWidth ||
+                barPt.Y < 0 || barPt.Y > this.ActualHeight)
             {
                 if (_dropTargetIndex != -1)
                 {
@@ -1396,17 +1401,19 @@ public class OverlayBar : Window
             {
                 var widths = new System.Collections.Generic.List<double>();
                 double total = 0;
+                _tabStrip.UpdateLayout(); // 作り直した直後でも幅を測れるようにする
                 foreach (var child in _tabStrip.Children)
                 {
                     if (child is not FrameworkElement fe || !fe.IsHitTestVisible) continue;
-                    widths.Add(fe.ActualWidth);
-                    total += fe.ActualWidth;
+                    double w = fe.ActualWidth + fe.Margin.Left + fe.Margin.Right;
+                    widths.Add(w);
+                    total += w;
                 }
                 _dragTabWidths      = widths.ToArray();
                 _tabStripRightCache = total;
             }
 
-            double localX        = curPt.X - stripOrigin.X;
+            double localX        = _tabStrip.PointFromScreen(screenPt).X;
             double tabStripRight = _tabStripRightCache;
 
             // 挿入インデックスをスナップショットで計算
