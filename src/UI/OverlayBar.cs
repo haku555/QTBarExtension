@@ -717,6 +717,9 @@ public class OverlayBar : Window
             return;
         }
 
+        // 移動が終わる前は移動元のフォルダが返るので、アクティブタブに反映しない
+        if (IsStillNavigating(currentUrl)) return;
+
         if (_activeIndex < _tabs.Count && _tabs[_activeIndex].Url != currentUrl)
         {
             _tabs[_activeIndex].Url = currentUrl;
@@ -2041,6 +2044,7 @@ public class OverlayBar : Window
         bool isVirtual = ShellHelper.IsVirtual(localPath);
         if (!isVirtual && !Directory.Exists(localPath)) return;
         SaveScrollPosition();
+        BeginNavigation(localPath);
         int generation = ++_restoreGeneration;
         _restoringTab = null;
         ShellHelper.NavigateTo(_explorer.MainHwnd, localPath);
@@ -2052,6 +2056,36 @@ public class OverlayBar : Window
         if (isVirtual) return; // ホームなどは履歴に残さない
         SettingsStore.AddHistory(_settings, localPath);
         _saveSettings();
+    }
+
+    // 移動中の状態。移動元（連続で切り替えた場合は途中のフォルダも）を覚えておく
+    private string _navTarget = "";
+    private readonly List<string> _navStale = [];
+    private long _navDeadline;
+
+    private void BeginNavigation(string target)
+    {
+        if (Environment.TickCount64 >= _navDeadline) _navStale.Clear();
+        else if (_navTarget.Length > 0) _navStale.Add(_navTarget);
+        string from = CurrentExplorerUrl();
+        if (from.Length > 0) _navStale.Add(from);
+        _navTarget = target;
+        // 移動に失敗しても、この時間が過ぎれば通常の同期に戻る
+        _navDeadline = Environment.TickCount64 + 5000;
+    }
+
+    private bool IsStillNavigating(string currentUrl)
+    {
+        if (_navTarget.Length == 0) return false;
+        if (Environment.TickCount64 < _navDeadline
+            && !SamePath(currentUrl, _navTarget)
+            && _navStale.Any(u => SamePath(u, currentUrl)))
+            return true;
+        // 到着した、別の場所へ移動した、または時間切れ
+        _navTarget = "";
+        _navStale.Clear();
+        _navDeadline = 0;
+        return false;
     }
 
     // ── ユーティリティ ───────────────────────────────────────────
